@@ -1,0 +1,831 @@
+// たびすけ（Issue #53）の画面。決まりは core.js（window.CL_TRAVEL）。
+// 設定（API キーを含む）・旅・メモ・写真・ブログは、この端末のブラウザの IndexedDB（crypto_lab_travel）にだけ置く。
+// AI へはこのブラウザから Anthropic の API へ直接送る（予定の欄のメッセージと、ブログを作るときだけ）。「今日」のメモは送らない。
+"use strict";
+(function () {
+  const C = window.CL_TRAVEL;
+  const $ = (id) => document.getElementById(id);
+  const esc = C.esc;
+
+  // ---- IndexedDB（kv・trips・records・photos・blogs）。開けないときは開いている間だけ覚える（ゲーム工房と同じ形） ----
+  const STORES = ["kv", "trips", "records", "photos", "blogs"];
+  const mem = Object.fromEntries(STORES.map((s) => [s, new Map()]));
+  let dbp = null, memOnly = false;
+  function db() {
+    if (!dbp) {
+      dbp = new Promise((resolve, reject) => {
+        if (!window.indexedDB) { reject(new Error("IndexedDB がありません")); return; }
+        const req = indexedDB.open("crypto_lab_travel", 1);
+        req.onupgradeneeded = () => {
+          const d = req.result;
+          if (!d.objectStoreNames.contains("kv")) d.createObjectStore("kv");
+          for (const s of STORES.slice(1)) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s, { keyPath: "id" });
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+        req.onblocked = () => reject(new Error("IndexedDB が開けません（ほかのタブが使っています）"));
+        // iPhone の Safari で open の返事が来ないことがある（ゲーム工房 #38）。4 秒で見切る
+        setTimeout(() => reject(new Error("IndexedDB の返事がありません")), 4000);
+      }).catch((e) => { memOnly = true; throw e; });
+    }
+    return dbp;
+  }
+  async function tx(store, mode, fn) {
+    let d;
+    try { d = await db(); } catch (e) { return undefined; }
+    return new Promise((resolve, reject) => {
+      const t = d.transaction(store, mode);
+      const r = fn(t.objectStore(store));
+      t.oncomplete = () => resolve(r && "result" in r ? r.result : undefined);
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error);
+    });
+  }
+  const keyOf = (store, v, k) => (store === "kv" ? k : v.id);
+  async function put(store, v, k) {
+    mem[store].set(keyOf(store, v, k), v);
+    await tx(store, "readwrite", (s) => (store === "kv" ? s.put(v, k) : s.put(v)));
+  }
+  async function get(store, k) {
+    const v = await tx(store, "readonly", (s) => s.get(k));
+    return memOnly ? mem[store].get(k) : v;
+  }
+  async function del(store, k) {
+    mem[store].delete(k);
+    await tx(store, "readwrite", (s) => s.delete(k));
+  }
+  async function all(store) {
+    const v = await tx(store, "readonly", (s) => s.getAll());
+    return memOnly ? [...mem[store].values()] : v || [];
+  }
+
+  // ---- 状態 ----
+  let settings = { apiKey: "", model: C.DEFAULT_MODEL };
+  let spend = { usd: 0, calls: 0 };
+  let trips = [];          // 全部の旅
+  let records = [];        // 全部のメモと写真の記録（中身は小さい。写真の本体は photos）
+  let blogs = [];          // 全部のブログ
+  let tripId = null;       // 選んでいる旅
+  const ui = { tab: "plan", planGenre: "all", day: 0, genre: 0, idx: 0, logTrip: null, logQ: "", logSort: "new" };
+  const trip = () => trips.find((t) => t.id === tripId) || null;
+  const plan = () => (trip() && trip().plan) || null;
+
+  async function saveTrip(t) { t.updatedAt = Date.now(); await put("trips", t); }
+
+  // ---- 写真の URL（blob から作り、使い回す） ----
+  const urlCache = new Map();
+  async function photoUrl(id) {
+    if (urlCache.has(id)) return urlCache.get(id);
+    const p = await get("photos", id);
+    if (!p || !p.blob) return "";
+    const u = URL.createObjectURL(p.blob);
+    urlCache.set(id, u);
+    return u;
+  }
+
+  // ---- 写真を小さくする（JPEG）。EXIF の向きはブラウザが直して描く ----
+  async function loadBitmap(blob) {
+    if (window.createImageBitmap) {
+      try { return await createImageBitmap(blob, { imageOrientation: "from-image" }); } catch (e) { /* 下の形で */ }
+    }
+    return new Promise((resolve, reject) => {
+      const u = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => { resolve(img); setTimeout(() => URL.revokeObjectURL(u), 1000); };
+      img.onerror = () => { URL.revokeObjectURL(u); reject(new Error("写真が読めませんでした")); };
+      img.src = u;
+    });
+  }
+  async function resize(blob, max, quality) {
+    const img = await loadBitmap(blob);
+    const w0 = img.width, h0 = img.height;
+    const k = Math.min(1, max / Math.max(w0, h0));
+    const w = Math.max(1, Math.round(w0 * k)), h = Math.max(1, Math.round(h0 * k));
+    const cv = document.createElement("canvas");
+    cv.width = w; cv.height = h;
+    cv.getContext("2d").drawImage(img, 0, 0, w, h);
+    if (img.close) img.close();
+    return new Promise((resolve, reject) => cv.toBlob((b) => (b ? resolve(b) : reject(new Error("写真を小さくできませんでした"))), "image/jpeg", quality));
+  }
+  function blobToDataUrl(b) {
+    return new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = () => reject(r.error); r.readAsDataURL(b); });
+  }
+
+  // ---- 位置（GPS）。許されない・取れないときは null ----
+  function getPos() {
+    return new Promise((resolve) => {
+      if (!navigator.geolocation) { resolve(null); return; }
+      let done = false;
+      const fin = (v) => { if (!done) { done = true; resolve(v); } };
+      setTimeout(() => fin(null), 8000);
+      navigator.geolocation.getCurrentPosition(
+        (p) => fin({ lat: p.coords.latitude, lng: p.coords.longitude }),
+        () => fin(null),
+        { enableHighAccuracy: true, timeout: 7000, maximumAge: 60000 }
+      );
+    });
+  }
+
+  // ---- AI に送る ----
+  async function callAi(o) {
+    const r = C.buildRequest(settings, o);
+    let res;
+    try {
+      res = await fetch(r.url, { method: "POST", headers: r.headers, body: JSON.stringify(r.body), credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" });
+    } catch (e) {
+      throw new Error("AI に届きませんでした。ネットにつながっていないか、このページを配ったサイトの決まり（CSP）が Anthropic への通信を許していません: " + e.message);
+    }
+    const v = await res.json().catch(() => ({}));
+    if (res.ok && v.usage) {
+      spend = { usd: spend.usd + C.costOf(r.body.model, v.usage), calls: spend.calls + 1 };
+      await put("kv", spend, "spend");
+    }
+    if (!res.ok) throw new Error("AI の返事がエラーでした（" + res.status + "）: " + ((v.error && v.error.message) || "（説明なし）"));
+    const rep = C.readReply(v);
+    if (rep.cut) throw new Error("AI の返事が長すぎて途中で切れました。日数を分けて頼むか、ほかのモデルで試してください");
+    if (!rep.text.trim()) throw new Error("AI の返事に文がありませんでした");
+    return rep.text;
+  }
+
+  // ---- タブ ----
+  function show(tab) {
+    ui.tab = tab;
+    for (const b of document.querySelectorAll(".tabs button")) b.classList.toggle("on", b.dataset.tab === tab);
+    $("planView").hidden = tab !== "plan";
+    $("todayView").hidden = tab !== "today";
+    $("logView").hidden = tab !== "log";
+    $("settingsView").hidden = tab !== "settings";
+    $("top").hidden = !(tab === "plan" || tab === "today");
+    $("sendBar").hidden = !(tab === "plan" || tab === "today");
+    $("sendErr").textContent = "";
+    const memo = tab === "today";
+    $("camBtn").hidden = !memo;
+    $("fileBtn").hidden = !memo;
+    $("msg").placeholder = memo ? "📝 メモ（この画面に紐づけて残す。AI には送りません）" : (plan() ? "💬 AI に直してほしいことを書く（例: 2 日目の昼を海鮮に）" : "💬 旅のタイトル・日数・行きたい所・ホテル・交通などのメモを書いて送ると、AI が予定を作ります");
+    $("sendBtn").textContent = memo ? "残す" : "送る";
+    if (tab === "plan") renderPlan();
+    if (tab === "today") { pickToday(); renderToday(); }
+    if (tab === "log") renderLog();
+    if (tab === "settings") renderSettings();
+    document.getElementById("main").scrollTop = 0;
+  }
+  for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => show(b.dataset.tab));
+
+  // ---- 旅の選ぶ欄 ----
+  function renderTripPick() {
+    const sel = $("tripPick");
+    const list = C.sortTrips(trips, "new");
+    sel.innerHTML = list.length ? list.map((t) => '<option value="' + esc(t.id) + '">' + esc(t.title) + "</option>").join("") : '<option value="">（旅がまだありません）</option>';
+    sel.value = tripId || "";
+  }
+  $("tripPick").addEventListener("change", async () => {
+    tripId = $("tripPick").value || null;
+    await put("kv", tripId, "current");
+    ui.planGenre = "all";
+    show(ui.tab);
+  });
+  $("newTrip").addEventListener("click", async () => {
+    const t = { id: C.newId(), title: "新しい旅（" + C.localDate(Date.now()) + "）", createdAt: Date.now(), updatedAt: Date.now(), plan: null, chat: [], actual: {} };
+    trips.push(t);
+    await saveTrip(t);
+    tripId = t.id;
+    await put("kv", tripId, "current");
+    renderTripPick();
+    show("plan");
+    $("msg").focus();
+  });
+
+  // ---- 予定 ----
+  const PLAN_CHIPS = [["all", "🗓️ スケジュール"], ...C.KINDS.slice(0, 5).map((k) => [k[0], k[2] + " " + k[1]]), ["map", "🗺️ マップ"], ["more", "🍱 名物・メモ"]];
+  function chipsHtml(list, on, attr) {
+    return list.map((c) => '<button type="button" class="chip' + (c[0] === on ? " on" : "") + '" ' + attr + '="' + esc(c[0]) + '">' + esc(c[1]) + "</button>").join("");
+  }
+  function itemHtml(it, prev) {
+    const opts = it.options.length ? '<ul class="opts">' + it.options.map((o) => "<li><b>" + esc(o.name) + "</b>" + (o.note ? " " + esc(o.note) : "") + "</li>").join("") + "</ul>" : "";
+    const links = '<a href="' + esc(C.mapUrl(it)) + '" target="_blank" rel="noopener noreferrer">📍 地図</a>' +
+      (prev ? ' <a href="' + esc(C.routeUrl(prev, it)) + '" target="_blank" rel="noopener noreferrer">🚃 ここへの道</a>' : "");
+    return '<li class="item k-' + esc(it.kind) + '"><div class="itTime">' + esc(it.time || "--:--") + (it.end ? "<small>〜" + esc(it.end) + "</small>" : "") + "</div>" +
+      '<div class="itBody"><div class="itTitle">' + C.kindIcon(it.kind) + " " + esc(it.title) + "</div>" +
+      (it.place ? '<div class="itSub">' + esc(it.place) + "</div>" : "") +
+      (it.hours || it.price ? '<div class="itSub">' + (it.hours ? "🕘 " + esc(it.hours) + " " : "") + (it.price ? "💴 " + esc(it.price) : "") + "</div>" : "") +
+      (it.note ? '<div class="itNote">' + esc(it.note) + "</div>" : "") + opts + '<div class="itLinks">' + links + "</div></div></li>";
+  }
+  function dayHead(p, i) {
+    const date = C.dayDate(p, i);
+    return "<h3>" + esc(p.days[i].label) + (date ? ' <small>' + esc(date) + "</small>" : "") + "</h3>";
+  }
+  function renderPlan() {
+    renderTripPick();
+    const p = plan(), t = trip();
+    $("planChips").innerHTML = p ? chipsHtml(PLAN_CHIPS, ui.planGenre, "data-g") : "";
+    const last = t && t.chat.length ? t.chat[t.chat.length - 1] : null;
+    const say = last && last.role === "assistant" && last.text ? '<p class="aiSay">💬 ' + esc(last.text) + "</p>" : "";
+    let h = "";
+    if (!p) {
+      h = '<div class="empty"><p>🧳 まだ予定がありません。</p><p>下の欄に、旅のメモを書いて送ってください。AI が予定を作ります。</p>' +
+        '<p class="note">例: 「京都 2 泊 3 日、11/20 から。清水寺と伏見稲荷に行きたい。ホテルは京都駅の近く。電車で移動。朝昼晩のごはん候補と、近くの観光地の営業時間、名物も」</p>' +
+        (settings.apiKey ? "" : '<p class="note">🔑 先に ⚙️ 設定で API キーを入れてください。</p>') + "</div>";
+    } else if (ui.planGenre === "map") {
+      h = p.days.map((d, i) => dayHead(p, i) + mapSvg(d.items, [], 340, 220) + '<ul class="items">' + d.items.filter((it) => it.lat !== null || it.place).map((it, k, arr) => itemHtml(it, arr[k - 1])).join("") + "</ul>").join("");
+    } else if (ui.planGenre === "more") {
+      h = "<h3>🍱 名物</h3>" + (p.specialties.length ? "<ul>" + p.specialties.map((s) => "<li><b>" + esc(s.name) + "</b> " + esc(s.note) + "</li>").join("") + "</ul>" : '<p class="note">（なし）</p>') +
+        "<h3>📝 メモ</h3>" + (p.notes.length ? "<ul>" + p.notes.map((n) => "<li>" + esc(n) + "</li>").join("") + "</ul>" : '<p class="note">（なし）</p>');
+    } else {
+      h = p.days.map((d, i) => {
+        const items = d.items.map((it, k) => [it, d.items[k - 1]]).filter(([it]) => ui.planGenre === "all" || it.kind === ui.planGenre);
+        return items.length ? dayHead(p, i) + '<ul class="items">' + items.map(([it, prev]) => itemHtml(it, prev)).join("") + "</ul>" : "";
+      }).join("") || '<p class="note">このジャンルの予定はありません。</p>';
+    }
+    $("planBody").innerHTML = say + h;
+    $("chatBox").hidden = !t || !t.chat.length;
+    $("chatLog").innerHTML = t ? t.chat.map((c) => '<p class="bubble ' + (c.role === "user" ? "me" : "ai") + '">' + esc(c.text) + "</p>").join("") : "";
+  }
+  $("planChips").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-g]");
+    if (!b) return;
+    ui.planGenre = b.dataset.g;
+    renderPlan();
+  });
+
+  // 地図の図（点と線だけ）。plan は予定の場所、act は実際の位置（記録・着いた）
+  function mapSvg(items, act, w, h) {
+    const pts = C.project([...items.map((it, i) => ({ lat: it.lat, lng: it.lng, n: i + 1, kind: "plan" })), ...act.map((a) => ({ ...a, kind: "act" }))], w, h, 22);
+    if (!pts.length) return '<p class="note">位置の分かる場所がありません（予定の場所は 📍 地図 で開けます）。</p>';
+    const pl = pts.filter((p) => p.kind === "plan"), ac = pts.filter((p) => p.kind === "act");
+    const line = (arr, cls) => (arr.length > 1 ? '<polyline class="' + cls + '" points="' + arr.map((p) => p.x.toFixed(1) + "," + p.y.toFixed(1)).join(" ") + '"/>' : "");
+    return '<svg class="mapSvg" viewBox="0 0 ' + w + " " + h + '" role="img" aria-label="予定の場所と実際の位置の図">' +
+      line(pl, "planLine") + line(ac, "actLine") +
+      pl.map((p) => '<g><circle class="planPt" cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="10"/><text x="' + p.x.toFixed(1) + '" y="' + (p.y + 4).toFixed(1) + '" text-anchor="middle">' + p.n + "</text></g>").join("") +
+      ac.map((p) => '<circle class="actPt" cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="6"><title>実際 ' + esc(C.localTime(p.at || 0)) + "</title></circle>").join("") +
+      "</svg>" + '<p class="legend"><span class="lgPlan">●</span> 予定の場所（番号は時間の順） ' + (act.length ? '<span class="lgAct">●</span> 実際の位置' : "") + "</p>";
+  }
+
+  // 予定の欄から AI に送る
+  let busy = false;
+  async function sendPlan(text) {
+    if (!settings.apiKey) throw new Error("🔑 先に ⚙️ 設定で API キーを入れてください");
+    let t = trip();
+    if (!t) {
+      t = { id: C.newId(), title: "新しい旅", createdAt: Date.now(), updatedAt: Date.now(), plan: null, chat: [], actual: {} };
+      trips.push(t);
+      tripId = t.id;
+      await saveTrip(t);
+      await put("kv", tripId, "current");
+    }
+    const reply = await callAi({ system: C.PLAN_SYSTEM, maxTokens: C.PLAN_MAX_TOKENS, messages: [{ role: "user", content: C.planUserMessage(t.plan, t.chat, text) }] });
+    const r = C.parsePlanReply(reply);
+    t.plan = r.plan;
+    t.title = r.plan.title;
+    t.chat.push({ role: "user", text, at: Date.now() }, { role: "assistant", text: r.reply || "予定を直しました。", at: Date.now() });
+    t.chat = t.chat.slice(-40);
+    await saveTrip(t);
+  }
+
+  // ---- 今日 ----
+  function pickToday() {
+    const p = plan();
+    if (!p) return;
+    if (ui.dayTrip !== tripId) { ui.dayTrip = tripId; ui.day = C.pickDay(p, C.localDate(Date.now())); ui.genre = 0; resetIdx(); }
+    if (ui.day >= p.days.length) ui.day = 0;
+  }
+  const genre = () => C.GENRES[ui.genre][0];
+  function dayItems() {
+    const p = plan();
+    if (!p || !p.days[ui.day]) return [];
+    const g = genre();
+    return p.days[ui.day].items.filter((it) => g === "all" || it.kind === g);
+  }
+  function resetIdx() {
+    const p = plan();
+    const items = dayItems();
+    const isToday = p && C.dayDate(p, ui.day) === C.localDate(Date.now());
+    const d = new Date();
+    ui.idx = isToday ? C.nowIndex(items, d.getHours() * 60 + d.getMinutes()) : 0;
+  }
+  // 今の画面の鍵（メモと写真を紐づける）。項目のカードなら項目の鍵、マップ・比べるならその名前
+  function screenKey() {
+    const g = genre();
+    if (g === "map" || g === "compare") return "#" + g;
+    const it = dayItems()[ui.idx];
+    return it ? C.itemKey(it) : "#" + g;
+  }
+  const dayRecords = (day) => records.filter((r) => r.tripId === tripId && r.day === day).sort((a, b) => a.at - b.at);
+
+  function renderToday() {
+    renderTripPick();
+    const p = plan();
+    if (!p) {
+      $("dayChips").innerHTML = "";
+      $("genreBar").innerHTML = "";
+      $("card").innerHTML = '<div class="empty"><p>🗓️ まだ予定がありません。</p><p>「予定」で AI に作ってもらうと、ここに今の時間の予定が出ます。</p></div>';
+      $("makeBlog").disabled = true;
+      return;
+    }
+    $("makeBlog").disabled = false;
+    $("dayChips").innerHTML = p.days.map((d, i) => {
+      const date = C.dayDate(p, i);
+      return '<button type="button" class="chip' + (i === ui.day ? " on" : "") + '" data-day="' + i + '">' + esc(d.label) + (date ? "<small>" + esc(date.slice(5).replace("-", "/")) + "</small>" : "") + "</button>";
+    }).join("");
+    $("genreBar").innerHTML = C.GENRES.map((g, i) => '<span class="' + (i === ui.genre ? "on" : "") + '">' + g[2] + (i === ui.genre ? " " + esc(g[1]) : "") + "</span>").join("");
+    renderCard();
+  }
+  $("dayChips").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-day]");
+    if (!b) return;
+    ui.day = +b.dataset.day;
+    resetIdx();
+    renderToday();
+  });
+
+  async function renderCard() {
+    const p = plan(), t = trip(), g = genre();
+    const date = C.dayDate(p, ui.day);
+    const recs = dayRecords(ui.day);
+    const key = screenKey();
+    let h = "";
+    if (g === "map") {
+      const items = p.days[ui.day].items;
+      const act = [
+        ...items.map((it) => t.actual[C.itemKey(it)]).filter((a) => a && a.lat !== null && a.lat !== undefined),
+        ...recs.filter((r) => r.lat !== null && r.lat !== undefined)
+      ].sort((a, b) => a.at - b.at);
+      h = '<div class="cardHead">🗺️ マップ <small>予定と実際の位置</small></div>' + mapSvg(items, act, 340, 260) + routeLink(items);
+    } else if (g === "compare") {
+      const rows = C.compare(p.days[ui.day].items, t.actual, date);
+      h = '<div class="cardHead">⚖️ 予定と実際 <small>「✅ 着いた」で記録した時刻</small></div><table class="cmp"><tr><th>予定</th><th>実際</th><th></th><th>ずれ</th></tr>' +
+        rows.map((r) => "<tr><td>" + esc(r.item.time || "--:--") + "</td><td>" + (r.actual ? esc(C.localTime(r.actual.at)) : "—") + "</td><td>" + C.kindIcon(r.item.kind) + " " + esc(r.item.title) +
+          '</td><td class="' + (r.diff > 15 ? "late" : r.diff !== null && r.diff < -15 ? "early" : "") + '">' + esc(C.diffLabel(r.diff)) + "</td></tr>").join("") + "</table>";
+    } else {
+      const items = dayItems();
+      if (!items.length) {
+        h = '<div class="cardHead">' + C.GENRES[ui.genre][2] + " " + esc(C.GENRES[ui.genre][1]) + '</div><p class="note">この日の予定に、このジャンルはありません。左右にはらうとほかのジャンルへ。</p>';
+      } else {
+        if (ui.idx >= items.length) ui.idx = items.length - 1;
+        const it = items[ui.idx];
+        const all = p.days[ui.day].items, k = all.indexOf(it);
+        const a = t.actual[C.itemKey(it)];
+        const diff = a ? C.compare([it], t.actual, date)[0].diff : null;
+        h = '<div class="cardHead">' + C.GENRES[ui.genre][2] + " " + esc(C.GENRES[ui.genre][1]) + " <small>" + (ui.idx + 1) + " / " + items.length + "</small></div>" +
+          '<div class="bigTime">' + esc(it.time || "--:--") + (it.end ? "<small> 〜 " + esc(it.end) + "</small>" : "") + "</div>" +
+          '<div class="bigTitle">' + C.kindIcon(it.kind) + " " + esc(it.title) + "</div>" +
+          (it.place ? '<div class="itSub">' + esc(it.place) + "</div>" : "") +
+          (it.hours || it.price ? '<div class="itSub">' + (it.hours ? "🕘 " + esc(it.hours) + " " : "") + (it.price ? "💴 " + esc(it.price) : "") + "</div>" : "") +
+          (it.note ? '<div class="itNote">' + esc(it.note) + "</div>" : "") +
+          (it.options.length ? '<ul class="opts">' + it.options.map((o) => "<li><b>" + esc(o.name) + "</b> " + esc(o.note) + "</li>").join("") + "</ul>" : "") +
+          '<div class="itLinks"><a href="' + esc(C.mapUrl(it)) + '" target="_blank" rel="noopener noreferrer">📍 地図</a>' +
+          (k > 0 ? ' <a href="' + esc(C.routeUrl(all[k - 1], it)) + '" target="_blank" rel="noopener noreferrer">🚃 ここへの道</a>' : "") + "</div>" +
+          '<div class="arrive">' + (a ? "✅ 実際 " + esc(C.localTime(a.at)) + (diff !== null ? "（" + esc(C.diffLabel(diff)) + "）" : "") +
+            ' <button type="button" class="small" data-act="unarrive">取り消す</button>' : '<button type="button" data-act="arrive">✅ 着いた（今の時刻と位置を残す）</button>') + "</div>";
+      }
+    }
+    // この画面に紐づけたメモと写真。写真は右上の小さな帯、メモは下に小さく
+    const mine = recs.filter((r) => r.item === key);
+    const photos = mine.filter((r) => r.photoId), memos = mine.filter((r) => r.text);
+    const card = $("card");
+    card.innerHTML = '<div class="thumbs" id="cardThumbs"></div>' + h +
+      (memos.length ? '<ul class="memos">' + memos.map((r) => "<li>" + esc(C.localTime(r.at)) + " " + esc(r.text) + ' <button type="button" class="small" data-del="' + esc(r.id) + '" aria-label="メモを消す">🗑️</button></li>').join("") + "</ul>" : "");
+    const strip = $("cardThumbs");
+    for (const r of photos) {
+      const u = await photoUrl(r.photoId);
+      if (!u || !strip.isConnected) continue;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "thumb";
+      b.dataset.rec = r.id;
+      b.setAttribute("aria-label", "写真を大きく見る");
+      b.innerHTML = '<img src="' + u + '" alt="">';
+      strip.appendChild(b);
+    }
+  }
+  function routeLink(items) {
+    const q = (it) => (it.lat !== null ? it.lat + "," + it.lng : it.place || it.title);
+    const pts = items.filter((it) => it.lat !== null || it.place);
+    if (pts.length < 2) return "";
+    const mid = pts.slice(1, -1).slice(0, 8).map(q).join("|");
+    const u = "https://www.google.com/maps/dir/?api=1&origin=" + encodeURIComponent(q(pts[0])) + "&destination=" + encodeURIComponent(q(pts[pts.length - 1])) + (mid ? "&waypoints=" + encodeURIComponent(mid) : "");
+    return '<div class="itLinks"><a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">🗺️ この日の道のりを地図のアプリで開く</a></div>';
+  }
+
+  $("card").addEventListener("click", async (e) => {
+    const th = e.target.closest("[data-rec]");
+    if (th) { openViewer(th.dataset.rec); return; }
+    const d = e.target.closest("[data-del]");
+    if (d) {
+      if (!confirm("このメモを消しますか？")) return;
+      await removeRecord(d.dataset.del);
+      renderCard();
+      return;
+    }
+    const act = e.target.closest("[data-act]");
+    if (!act) return;
+    const t = trip(), it = dayItems()[ui.idx];
+    if (!t || !it) return;
+    if (act.dataset.act === "unarrive") delete t.actual[C.itemKey(it)];
+    else {
+      act.disabled = true;
+      const at = Date.now();   // 押した時刻（位置を待つ間に進めない）
+      const pos = await getPos();
+      t.actual[C.itemKey(it)] = { at, lat: pos ? pos.lat : null, lng: pos ? pos.lng : null };
+    }
+    await saveTrip(t);
+    renderCard();
+  });
+
+  // めくる: 上下で時間、左右でジャンル
+  function move(dy, dx) {
+    if (!plan()) return;
+    if (dx) {
+      ui.genre = (ui.genre + dx + C.GENRES.length) % C.GENRES.length;
+      resetIdx();
+      renderToday();
+    } else if (dy) {
+      const n = dayItems().length;
+      const g = genre();
+      if (g === "map" || g === "compare" || !n) return;
+      const k = ui.idx + dy;
+      if (k < 0 || k >= n) return;
+      ui.idx = k;
+      renderCard();
+    }
+    const card = $("card");
+    if (card.animate) card.animate([{ opacity: 0.2, transform: "translate(" + dx * 24 + "px," + dy * 24 + "px)" }, { opacity: 1, transform: "none" }], { duration: 180, easing: "ease-out" });
+  }
+  let sw = null;
+  $("card").addEventListener("pointerdown", (e) => { sw = { x: e.clientX, y: e.clientY }; });
+  $("card").addEventListener("pointerup", (e) => {
+    if (!sw) return;
+    const dx = e.clientX - sw.x, dy = e.clientY - sw.y;
+    sw = null;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 40) return;
+    if (Math.abs(dx) > Math.abs(dy)) move(0, dx < 0 ? 1 : -1);   // 左へはらう＝次
+    else move(dy < 0 ? 1 : -1, 0);                                 // 上へはらう＝次の時間
+  });
+  $("card").addEventListener("pointercancel", () => { sw = null; });
+  $("card").addEventListener("keydown", (e) => {
+    const k = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
+    if (k) { e.preventDefault(); move(k[0], k[1]); }
+  });
+  $("cardUp").addEventListener("click", () => move(-1, 0));
+  $("cardDown").addEventListener("click", () => move(1, 0));
+  $("cardLeft").addEventListener("click", () => move(0, -1));
+  $("cardRight").addEventListener("click", () => move(0, 1));
+
+  // メモを残す（AI には送らない）
+  // 先に残してから、位置が取れたら足す（位置を待つと、残すまでに数秒かかるため）
+  async function addMemo(text) {
+    const r = { id: C.newId(), tripId, day: ui.day, item: screenKey(), at: Date.now(), text, photoId: null, lat: null, lng: null };
+    records.push(r);
+    await put("records", r);
+    getPos().then((pos) => { if (pos) { r.lat = pos.lat; r.lng = pos.lng; put("records", r).catch(() => {}); } });
+  }
+  // 写真を残す。camera は今撮ったもの（時刻と位置は今）。読み込んだものは EXIF の時刻と位置を使い、旅の日と時刻の合う予定に紐づける
+  async function addPhotos(files, camera) {
+    const p = plan();
+    let n = 0;
+    const pos = camera ? await getPos() : null;
+    for (const f of files) {
+      const ex = C.readExif(await f.slice(0, 256 * 1024).arrayBuffer());
+      const small = await resize(f, 1600, 0.82);
+      const ph = { id: C.newId(), blob: small, at: Date.now() };
+      await put("photos", ph);
+      const at = camera ? Date.now() : (ex.at || f.lastModified || Date.now());
+      let day = ui.day, item = screenKey();
+      if (!camera && p) {
+        const date = C.localDate(at);
+        const i = p.days.findIndex((d, k) => C.dayDate(p, k) === date);
+        if (i >= 0) {
+          day = i;
+          const items = p.days[i].items;
+          const d = new Date(at);
+          if (items.length) item = C.itemKey(items[C.nowIndex(items, d.getHours() * 60 + d.getMinutes())]);
+        }
+      }
+      const where = camera ? pos : (ex.lat !== undefined ? { lat: ex.lat, lng: ex.lng } : null);
+      const r = { id: C.newId(), tripId, day, item, at, text: "", photoId: ph.id, lat: where ? where.lat : null, lng: where ? where.lng : null };
+      records.push(r);
+      await put("records", r);
+      n++;
+    }
+    return n;
+  }
+  async function removeRecord(id) {
+    const r = records.find((x) => x.id === id);
+    if (!r) return;
+    records = records.filter((x) => x.id !== id);
+    await del("records", id);
+    if (r.photoId) {
+      await del("photos", r.photoId);
+      const u = urlCache.get(r.photoId);
+      if (u) { URL.revokeObjectURL(u); urlCache.delete(r.photoId); }
+    }
+  }
+  $("camBtn").addEventListener("click", () => { if (needPlan()) $("camInput").click(); });
+  $("fileBtn").addEventListener("click", () => { if (needPlan()) $("fileInput").click(); });
+  function needPlan() {
+    if (plan()) return true;
+    $("sendErr").textContent = "🗓️ 先に「予定」で旅の予定を作ってください（メモと写真は予定の日に紐づけます）";
+    return false;
+  }
+  for (const [id, camera] of [["camInput", true], ["fileInput", false]]) {
+    $(id).addEventListener("change", async () => {
+      const files = [...$(id).files];
+      $(id).value = "";
+      if (!files.length) return;
+      $("sendErr").textContent = "📷 写真を残しています…";
+      try {
+        const n = await addPhotos(files, camera);
+        $("sendErr").textContent = "📷 " + n + " 枚残しました";
+        renderToday();
+      } catch (e) {
+        $("sendErr").textContent = "写真を残せませんでした: " + ((e && e.message) || e);
+      }
+    });
+  }
+
+  // 写真を大きく見る・消す
+  let viewing = null;
+  async function openViewer(recId) {
+    const r = records.find((x) => x.id === recId);
+    if (!r) return;
+    viewing = r.id;
+    $("viewerImg").src = await photoUrl(r.photoId);
+    $("viewerText").textContent = C.localTime(r.at) + (r.lat !== null ? "　📍 " + r.lat.toFixed(4) + ", " + r.lng.toFixed(4) : "");
+    $("viewer").hidden = false;
+  }
+  $("viewerClose").addEventListener("click", () => { $("viewer").hidden = true; viewing = null; });
+  $("viewerDel").addEventListener("click", async () => {
+    if (!viewing || !confirm("この写真を消しますか？")) return;
+    await removeRecord(viewing);
+    $("viewer").hidden = true;
+    viewing = null;
+    renderCard();
+  });
+
+  // ブログを作る: その日のメモと写真が前のブログより増えたときだけ
+  $("makeBlog").addEventListener("click", async () => {
+    const t = trip(), p = plan();
+    if (!t || !p || busy) return;
+    const msg = $("blogMsg");
+    const day = ui.day;
+    const recs = dayRecords(day);
+    const prev = blogs.filter((b) => b.tripId === t.id && b.day === day).sort((a, b) => b.at - a.at)[0] || null;
+    const fresh = C.newRecords(recs, prev);
+    if (!fresh.length) { msg.textContent = prev ? "メモと写真が前のブログから増えていないので、作りませんでした" : "この日のメモと写真がまだありません（下の欄で残せます）"; return; }
+    if (!settings.apiKey) { msg.textContent = "🔑 先に ⚙️ 設定で API キーを入れてください"; return; }
+    busy = true;
+    $("makeBlog").disabled = true;
+    msg.textContent = "📝 写真を小さくしています…";
+    try {
+      // 送る写真は新しく増えた分だけ（前の分は前のブログの中の印で残す）。長い辺 512px に小さくして送る
+      const photos = {};
+      for (const r of fresh.filter((x) => x.photoId).slice(0, 20)) {
+        const ph = await get("photos", r.photoId);
+        if (!ph) continue;
+        const small = await resize(ph.blob, 512, 0.6);
+        photos[r.photoId] = String(await blobToDataUrl(small)).replace(/^data:[^,]*,/, "");
+      }
+      msg.textContent = "📝 AI がブログを書いています…";
+      const content = C.blogContent({ title: t.title, date: C.dayDate(p, day), dayLabel: p.days[day].label, items: p.days[day].items, actual: t.actual, prev, records: recs, fresh, photos });
+      const text = await callAi({ system: C.BLOG_SYSTEM, maxTokens: C.BLOG_MAX_TOKENS, messages: [{ role: "user", content }] });
+      const r = C.parseBlogReply(text);
+      const b = { id: C.newId(), tripId: t.id, day, date: C.dayDate(p, day), at: Date.now(), title: r.title, body: r.body, recordIds: recs.map((x) => x.id), model: settings.model };
+      blogs.push(b);
+      await put("blogs", b);
+      msg.textContent = "📖 ブログを作りました（「旅の記録」で見られます）";
+    } catch (e) {
+      msg.textContent = "作れませんでした: " + ((e && e.message) || e);
+    } finally {
+      busy = false;
+      $("makeBlog").disabled = false;
+    }
+  });
+
+  // ---- 下の送る欄 ----
+  $("sendBar").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    const text = $("msg").value.trim();
+    $("sendErr").textContent = "";
+    if (!text) { $("msg").focus(); return; }
+    if (ui.tab === "today") {
+      if (!needPlan()) return;
+      await addMemo(text);
+      $("msg").value = "";
+      renderCard();
+      return;
+    }
+    busy = true;
+    $("sendBtn").disabled = true;
+    $("sendBtn").textContent = "考え中…";
+    try {
+      await sendPlan(text);
+      $("msg").value = "";
+      ui.planGenre = "all";
+      ui.dayTrip = null;
+    } catch (err) {
+      $("sendErr").textContent = (err && err.message) || String(err);
+    } finally {
+      busy = false;
+      $("sendBtn").disabled = false;
+      $("sendBtn").textContent = "送る";
+      renderPlan();
+      $("msg").placeholder = "💬 AI に直してほしいことを書く（例: 2 日目の昼を海鮮に）";
+    }
+  });
+  // 欄は書くにつれて高くなる（4 行まで）
+  $("msg").addEventListener("input", () => { const m = $("msg"); m.style.height = "auto"; m.style.height = Math.min(m.scrollHeight, 120) + "px"; });
+
+  // ---- 旅の記録 ----
+  const latestBlogs = (tid) => {
+    const by = new Map();
+    for (const b of blogs.filter((x) => x.tripId === tid).sort((a, b) => a.at - b.at)) by.set(b.day, b);
+    return [...by.values()].sort((a, b) => a.day - b.day);
+  };
+  function renderLog() {
+    $("logList").hidden = !!ui.logTrip;
+    $("logDetail").hidden = !ui.logTrip;
+    if (ui.logTrip) { renderLogDetail(); return; }
+    const list = C.searchTrips(C.sortTrips(trips, ui.logSort), ui.logQ, (t) => C.tripText(t, blogs.filter((b) => b.tripId === t.id), records.filter((r) => r.tripId === t.id)));
+    $("tripList").innerHTML = list.length ? list.map((t) => {
+      const n = latestBlogs(t.id).length, ph = records.filter((r) => r.tripId === t.id && r.photoId).length;
+      const p = t.plan;
+      const span = p && p.days.length ? (C.dayDate(p, 0) || "") + (p.days.length > 1 && C.dayDate(p, p.days.length - 1) ? " 〜 " + C.dayDate(p, p.days.length - 1) : "") : C.localDate(t.createdAt);
+      return '<li><button type="button" data-trip="' + esc(t.id) + '"><b>' + esc(t.title) + "</b><small>" + esc(span) + "　📝 " + n + " 日分　📷 " + ph + "</small></button></li>";
+    }).join("") : '<li class="note">' + (trips.length ? "見つかりませんでした" : "まだ旅がありません") + "</li>";
+  }
+  $("tripList").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-trip]");
+    if (!b) return;
+    ui.logTrip = b.dataset.trip;
+    renderLog();
+  });
+  $("logSearch").addEventListener("input", () => { ui.logQ = $("logSearch").value; renderLog(); });
+  $("logSort").addEventListener("change", () => { ui.logSort = $("logSort").value; renderLog(); });
+  $("logBack").addEventListener("click", () => { ui.logTrip = null; renderLog(); });
+  async function renderLogDetail() {
+    const t = trips.find((x) => x.id === ui.logTrip);
+    if (!t) { ui.logTrip = null; renderLog(); return; }
+    $("logTitle").textContent = t.title;
+    const list = latestBlogs(t.id);
+    // 写真の URL を先に用意する（本文の印を <img> にする）
+    const ids = new Set();
+    for (const b of blogs.filter((x) => x.tripId === t.id)) for (const m of b.body.matchAll(/\[\[photo:([A-Za-z0-9_-]+)\]\]/g)) ids.add(m[1]);
+    const urls = {};
+    for (const id of ids) urls[id] = await photoUrl(id);
+    const photo = (id) => (urls[id] ? '<img src="' + urls[id] + '" alt="" loading="lazy">' : "");
+    $("logBlogs").innerHTML = list.length ? list.map((b) => {
+      const older = blogs.filter((x) => x.tripId === t.id && x.day === b.day && x.id !== b.id).sort((x, y) => y.at - x.at);
+      return '<article class="blog"><h3>' + esc(b.title) + '</h3><p class="note">' + esc(b.date || "") + "　" + esc(new Date(b.at).toLocaleString("ja-JP")) + "に作成</p>" + C.blogHtml(b.body, photo) +
+        (older.length ? "<details><summary>前の版（" + older.length + "）</summary>" + older.map((o) => '<div class="older"><p class="note">' + esc(new Date(o.at).toLocaleString("ja-JP")) + "</p>" + C.blogHtml(o.body, photo) + "</div>").join("") + "</details>" : "") + "</article>";
+    }).join("") : '<p class="note">この旅のブログはまだありません。「今日」の「📝 この日のブログを作る」で作れます。</p>';
+  }
+
+  // ---- 設定 ----
+  function renderSettings() {
+    $("apiKey").value = settings.apiKey ? "••••••••" + settings.apiKey.slice(-4) : "";
+    const known = C.MODELS.some((m) => m[0] === settings.model);
+    $("model").innerHTML = C.MODELS.map((m) => '<option value="' + m[0] + '">' + esc(m[1]) + "</option>").join("") + '<option value="__other">その他（名前を書く）</option>';
+    $("model").value = known ? settings.model : "__other";
+    $("modelOther").hidden = known;
+    if (!known) $("modelOther").value = settings.model;
+    const list = C.sortTrips(trips, "new");
+    $("exportTrip").innerHTML = list.length ? list.map((t) => '<option value="' + esc(t.id) + '">' + esc(t.title) + "</option>").join("") : '<option value="">（旅がまだありません）</option>';
+    $("spendNow").textContent = C.usd(spend.usd) + "（" + spend.calls + " 回。返事に付く使ったトークン数から、この端末で数えた概算）";
+    $("verNow").textContent = C.shortVersion(C.APP_VERSION);
+  }
+  async function saveSettings() { await put("kv", settings, "settings"); }
+  $("saveKey").addEventListener("click", async () => {
+    const v = $("apiKey").value.trim();
+    if (v.startsWith("••••")) return;
+    if (!C.validKey(v)) { alert("API キーの形が違います"); return; }
+    settings.apiKey = v;
+    await saveSettings();
+    renderSettings();
+  });
+  $("clearKey").addEventListener("click", async () => {
+    if (!confirm("API キーをこの端末から消しますか？")) return;
+    settings.apiKey = "";
+    await saveSettings();
+    renderSettings();
+  });
+  $("apiKey").addEventListener("focus", () => { if ($("apiKey").value.startsWith("••••")) $("apiKey").value = ""; });
+  $("model").addEventListener("change", async () => {
+    const v = $("model").value;
+    $("modelOther").hidden = v !== "__other";
+    if (v !== "__other") { settings.model = v; await saveSettings(); }
+    else $("modelOther").focus();
+  });
+  $("modelOther").addEventListener("change", async () => {
+    const v = $("modelOther").value.trim();
+    if (!C.validModel(v)) { alert("モデルの名前は、英数字と - . _ だけです"); return; }
+    settings.model = v;
+    await saveSettings();
+  });
+
+  // ブログを 1 枚の HTML に書き出す。共有できる端末（iPhone など）は共有の画面を出し、メールなどに添付できる。できなければダウンロード
+  $("exportBtn").addEventListener("click", async () => {
+    const t = trips.find((x) => x.id === $("exportTrip").value);
+    const msg = $("exportMsg");
+    if (!t) return;
+    const list = latestBlogs(t.id);
+    if (!list.length) { msg.textContent = "この旅のブログがまだありません"; return; }
+    msg.textContent = "📤 写真を入れています…";
+    try {
+      const urls = {};
+      for (const b of list) {
+        for (const m of b.body.matchAll(/\[\[photo:([A-Za-z0-9_-]+)\]\]/g)) {
+          const ph = await get("photos", m[1]);
+          if (ph && !urls[m[1]]) urls[m[1]] = await blobToDataUrl(await resize(ph.blob, 1024, 0.75));
+        }
+      }
+      const html = C.exportHtml(t, list, urls);
+      const name = (t.title.replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 40) || "travel") + ".html";
+      const file = new File([html], name, { type: "text/html" });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file], title: t.title }); msg.textContent = "📤 共有の画面を出しました"; return; }
+        catch (e) { if (e && e.name === "AbortError") { msg.textContent = "やめました"; return; } }
+      }
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(file);
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+      msg.textContent = "📥 " + name + " を保存しました。メールに添付して送れます";
+    } catch (e) {
+      msg.textContent = "書き出せませんでした: " + ((e && e.message) || e);
+    }
+  });
+
+  $("resetAll").addEventListener("click", async () => {
+    if (!confirm("API キー・旅・メモ・写真・ブログを、この端末から全部消します。よいですか？")) return;
+    for (const s of STORES) mem[s].clear();
+    try { (await db()).close(); } catch (e) { /* 開けていなければそのまま */ }
+    await new Promise((resolve) => { const r = indexedDB.deleteDatabase("crypto_lab_travel"); r.onsuccess = r.onerror = r.onblocked = () => resolve(); });
+    location.reload();
+  });
+
+  // ---- 最新か確かめる（ゲーム工房と同じ形）----
+  const PAGE_FILES = ["./", "index.html", "core.js", "app.js", "style.css", "manifest.webmanifest", "icon.svg", "icon-maskable.svg"];
+  $("checkVer").addEventListener("click", async () => {
+    const msg = $("verMsg");
+    if (location.protocol === "file:") { msg.textContent = "📁 ファイルから開いているので確かめられません"; return; }
+    $("checkVer").disabled = true;
+    msg.textContent = "🔄 確かめています…";
+    try {
+      const res = await fetch("sw.js?fresh=" + Date.now(), { cache: "no-store", credentials: "omit" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const latest = C.parseSwVersion(await res.text());
+      if (!latest) throw new Error("バージョンを読めませんでした");
+      if (latest === C.APP_VERSION) { msg.textContent = "✅ 最新です（" + C.shortVersion(latest) + "）"; return; }
+      msg.textContent = "🆕 " + C.shortVersion(latest) + " があります。更新しています…";
+      await Promise.all(PAGE_FILES.map((u) => fetch(u, { cache: "reload", credentials: "omit" }).catch(() => null)));
+      const reg = "serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration().catch(() => null) : null;
+      if (reg) await new Promise((resolve) => { navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true }); setTimeout(resolve, 5000); reg.update().catch(resolve); });
+      location.reload();
+    } catch (e) {
+      msg.textContent = "⚠️ 確かめられませんでした（" + ((e && e.message) || e) + "）";
+    } finally {
+      $("checkVer").disabled = false;
+    }
+  });
+
+  // ---- iPhone のホーム画面のアイコン ----
+  // iPhone の Safari は apple-touch-icon に SVG を使わない（画面の写しになる）。icon.svg を 180px の PNG に描き、data: の URL で差し替える。
+  function touchIcon() {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const cv = document.createElement("canvas");
+        cv.width = cv.height = 180;
+        const g = cv.getContext("2d");
+        g.fillStyle = "#1d8a7a";
+        g.fillRect(0, 0, 180, 180);
+        g.drawImage(img, -12, -12, 204, 204);   // 角の丸い地の外の余白を切って、四角いっぱいにする（角は iPhone が丸める）
+        $("touchIcon").href = cv.toDataURL("image/png");
+      } catch (e) { /* 描けなければ SVG のまま */ }
+    };
+    img.src = "icon.svg";
+  }
+
+  // ---- はじめ ----
+  async function start() {
+    if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js").catch(() => {});
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});   // 写真を勝手に消されにくくする
+    touchIcon();
+    const s = await get("kv", "settings").catch(() => null);
+    if (s && typeof s === "object") settings = { apiKey: typeof s.apiKey === "string" ? s.apiKey : "", model: C.validModel(s.model) ? s.model : C.DEFAULT_MODEL };
+    const sp = await get("kv", "spend").catch(() => null);
+    if (sp && typeof sp === "object") spend = { usd: +sp.usd || 0, calls: +sp.calls || 0 };
+    trips = (await all("trips").catch(() => [])) || [];
+    for (const t of trips) { t.chat = t.chat || []; t.actual = t.actual || {}; }
+    records = (await all("records").catch(() => [])) || [];
+    blogs = (await all("blogs").catch(() => [])) || [];
+    const cur = await get("kv", "current").catch(() => null);
+    tripId = trips.some((t) => t.id === cur) ? cur : (C.sortTrips(trips, "new")[0] || {}).id || null;
+    // 旅の日に開いたら「今日」から
+    const p = plan();
+    show(p && p.days.some((d, i) => C.dayDate(p, i) === C.localDate(Date.now())) ? "today" : "plan");
+  }
+  start().catch((err) => { document.body.textContent = "起動できませんでした: " + err; });
+})();

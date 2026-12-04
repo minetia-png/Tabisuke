@@ -1,0 +1,16 @@
+{
+  "name": "たびすけ（旅の予定と記録）",
+  "short_name": "たびすけ",
+  "description": "Claude に頼んで旅の予定を作り、旅先のメモと写真からブログを作る app。記録はこの端末にだけ置く",
+  "lang": "ja",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4fbf9",
+  "theme_color": "#1d8a7a",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon-maskable.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}

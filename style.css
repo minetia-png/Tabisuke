@@ -1,0 +1,134 @@
+/* たびすけ（Issue #53）。色: 青緑 #1d8a7a が主役（選んだ物・送る）、黄 #ffd166 が今・注意、赤 #ef476f が遅れ・消す、地は #f4fbf9 */
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body { font-family: system-ui, -apple-system, sans-serif; color: #1f2d2b; background: #f4fbf9; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); -webkit-text-size-adjust: 100%; }
+button { font: inherit; padding: 8px 12px; border: 1px solid #b9d6d0; border-radius: 10px; background: #fff; color: inherit; cursor: pointer; min-height: 44px; min-width: 44px; }
+button[type="submit"] { background: #1d8a7a; border-color: #1d8a7a; color: #fff; font-weight: 700; }
+button:disabled { opacity: .5; cursor: default; }
+button.danger { color: #c0392b; border-color: #efb1a8; }
+button.small { min-height: 32px; min-width: 32px; padding: 2px 8px; font-size: 13px; }
+input, textarea, select { font: inherit; font-size: 16px; padding: 8px; border: 1px solid #b9d6d0; border-radius: 10px; width: 100%; background: #fff; color: inherit; min-height: 44px; }
+a { color: #136f9c; }
+h2 { font-size: 18px; margin: 22px 0 8px; }
+h3 { font-size: 16px; margin: 18px 0 6px; color: #14695d; }
+h3 small { color: #5b6f6c; font-weight: 400; margin-left: 6px; }
+.note { color: #5b6f6c; font-size: 13px; line-height: 1.6; }
+.error { color: #c0392b; font-size: 13px; margin: 2px 0 0; min-height: 1em; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.row input, .row select { flex: 1; min-width: 0; }
+.empty { text-align: center; padding: 40px 12px; }
+.empty p { margin: 8px 0; }
+
+/* 上の帯 */
+.top { display: flex; gap: 8px; padding: 8px 10px; background: #fff; border-bottom: 1px solid #d5e9e4; flex: none; }
+.top select { flex: 1; font-weight: 700; }
+.iconBtn { font-size: 20px; padding: 4px 10px; }
+
+/* 中身（ここだけが縦に動く） */
+main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.view { padding: 10px 12px 24px; max-width: 760px; margin: 0 auto; }
+
+/* 札（ジャンル・日） */
+.chips { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 8px; scrollbar-width: none; }
+.chip { flex: none; border-radius: 99px; padding: 6px 12px; min-height: 40px; font-size: 14px; display: flex; flex-direction: column; align-items: center; line-height: 1.15; }
+.chip small { font-size: 11px; color: #5b6f6c; }
+.chip.on { background: #1d8a7a; border-color: #1d8a7a; color: #fff; }
+.chip.on small { color: #d8f3ee; }
+
+/* 予定の項目 */
+.items { list-style: none; margin: 0; padding: 0; }
+.item { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px dashed #cfe3de; }
+.itTime { flex: none; width: 54px; font-weight: 700; font-variant-numeric: tabular-nums; color: #14695d; }
+.itTime small { display: block; font-weight: 400; font-size: 12px; color: #5b6f6c; }
+.itBody { flex: 1; min-width: 0; }
+.itTitle { font-weight: 700; }
+.itSub { font-size: 13px; color: #44605b; margin-top: 2px; }
+.itNote { font-size: 13px; margin-top: 4px; white-space: pre-wrap; }
+.itLinks { margin-top: 6px; display: flex; gap: 14px; flex-wrap: wrap; font-size: 14px; }
+.itLinks a { padding: 4px 0; }
+.opts { margin: 4px 0 0; padding-left: 18px; font-size: 13px; }
+.aiSay { background: #fff; border: 1px solid #d5e9e4; border-radius: 12px; padding: 8px 12px; font-size: 14px; white-space: pre-wrap; }
+.chatBox { margin-top: 20px; font-size: 14px; }
+.chatBox summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: #14695d; }
+.bubble { padding: 8px 12px; border-radius: 12px; margin: 6px 0; white-space: pre-wrap; max-width: 90%; }
+.bubble.me { background: #1d8a7a; color: #fff; margin-left: auto; }
+.bubble.ai { background: #fff; border: 1px solid #d5e9e4; }
+
+/* 地図の図 */
+.mapSvg { width: 100%; height: auto; background: #e7f4f1; border-radius: 12px; display: block; }
+.mapSvg .planLine { fill: none; stroke: #1d8a7a; stroke-width: 2; stroke-dasharray: 5 4; }
+.mapSvg .actLine { fill: none; stroke: #f08c00; stroke-width: 2.5; }
+.mapSvg .planPt { fill: #1d8a7a; stroke: #fff; stroke-width: 2; }
+.mapSvg text { fill: #fff; font-size: 11px; font-weight: 700; }
+.mapSvg .actPt { fill: #f08c00; stroke: #fff; stroke-width: 1.5; }
+.legend { font-size: 12px; color: #5b6f6c; margin: 4px 0; }
+.lgPlan { color: #1d8a7a; }
+.lgAct { color: #f08c00; }
+
+/* 今日のカード（上下・左右にはらう） */
+.genreBar { display: flex; justify-content: center; gap: 8px; font-size: 15px; margin: 2px 0 6px; flex-wrap: wrap; }
+.genreBar span { opacity: .45; }
+.genreBar span.on { opacity: 1; font-weight: 700; color: #14695d; }
+.card { position: relative; background: #fff; border: 1px solid #d5e9e4; border-radius: 18px; padding: 16px; min-height: 52vh; box-shadow: 0 2px 10px rgba(20, 105, 93, .08); touch-action: none; user-select: none; -webkit-user-select: none; outline: none; }
+.card:focus-visible { border-color: #1d8a7a; }
+.cardHead { font-size: 14px; color: #14695d; font-weight: 700; padding-right: 110px; }
+.cardHead small { color: #5b6f6c; font-weight: 400; margin-left: 6px; }
+.bigTime { font-size: 40px; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 10px; color: #14695d; }
+.bigTime small { font-size: 18px; font-weight: 600; color: #5b6f6c; }
+.bigTitle { font-size: 22px; font-weight: 800; margin: 6px 0 4px; }
+.arrive { margin-top: 14px; font-size: 15px; }
+.cmp { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 14px; }
+.cmp th, .cmp td { padding: 6px 4px; border-bottom: 1px solid #e3efec; text-align: left; font-variant-numeric: tabular-nums; }
+.cmp .late { color: #c0392b; font-weight: 700; }
+.cmp .early { color: #136f9c; }
+.cardNav { display: flex; justify-content: center; gap: 10px; margin-top: 10px; }
+.hint { text-align: center; font-size: 12px; color: #5b6f6c; margin: 6px 0; }
+.blogRow { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 10px; }
+
+/* カードの右上の写真（邪魔にならない小さな帯）と下のメモ */
+.thumbs { position: absolute; top: 10px; right: 10px; display: flex; gap: 4px; max-width: 120px; flex-wrap: wrap; justify-content: flex-end; }
+.thumb { padding: 0; min-width: 0; min-height: 0; width: 36px; height: 36px; border-radius: 8px; overflow: hidden; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.memos { list-style: none; padding: 0; margin: 14px 0 0; font-size: 13px; color: #44605b; border-top: 1px dashed #cfe3de; }
+.memos li { padding: 4px 0; display: flex; gap: 6px; align-items: center; }
+
+/* 下の送る欄 */
+.sendBar { flex: none; background: #fff; border-top: 1px solid #d5e9e4; padding: 6px 8px; }
+.sendRow { display: flex; gap: 6px; align-items: flex-end; max-width: 760px; margin: 0 auto; }
+.sendRow textarea { flex: 1; resize: none; min-height: 44px; max-height: 120px; line-height: 1.4; }
+.sendRow .iconBtn { flex: none; }
+
+/* 下のタブ */
+.tabs { display: flex; background: #1d8a7a; flex: none; padding-bottom: env(safe-area-inset-bottom); }
+.tabs button { flex: 1; border: 0; border-radius: 0; background: transparent; color: #d8f3ee; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 6px 2px 5px; min-height: 52px; }
+.tabs button.on { background: #f4fbf9; color: #14695d; font-weight: 700; }
+.tabs .tabIcon { font-size: 22px; line-height: 1.1; }
+.tabs .tabName { font-size: 11px; }
+
+/* 旅の記録 */
+.tripList { list-style: none; padding: 0; margin: 10px 0 0; }
+.tripList button { width: 100%; text-align: left; display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; padding: 10px 12px; }
+.tripList small { color: #5b6f6c; font-size: 12px; }
+.blog { background: #fff; border: 1px solid #d5e9e4; border-radius: 14px; padding: 10px 14px; margin: 12px 0; line-height: 1.8; }
+.blog img { max-width: 100%; border-radius: 10px; display: block; margin: 8px 0; }
+.older { border-top: 1px dashed #cfe3de; margin-top: 8px; }
+
+/* 写真を大きく見る */
+.viewer { position: fixed; inset: 0; background: rgba(10, 30, 28, .92); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; z-index: 10; color: #fff; }
+.viewer img { max-width: 100%; max-height: 70vh; border-radius: 10px; }
+.viewer button { background: #fff; }
+
+.verRow { margin-top: 18px; }
+.resetRow { margin-top: 28px; }
+
+@media (prefers-color-scheme: dark) {
+  body { background: #0f1f1d; color: #e3f1ee; }
+  .top, .sendBar, .card, .aiSay, .bubble.ai, .blog { background: #17302c; border-color: #2a4a45; }
+  button, input, textarea, select { background: #17302c; border-color: #2a4a45; }
+  .note, .itSub, .legend, .hint, .chip small, h3 small, .cardHead small, .bigTime small, .tripList small { color: #9fbcb6; }
+  .itTime, .bigTime, h3, .cardHead, .genreBar span.on, .chatBox summary { color: #7fd6c6; }
+  .mapSvg { background: #1c3a35; }
+  .tabs button.on { background: #0f1f1d; color: #7fd6c6; }
+  a { color: #7cc4e8; }
+}

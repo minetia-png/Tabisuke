@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<!-- 通信先は Anthropic の API と、このページを配った同じ住所だけ（同じ住所は「最新か確かめる」で自分の sw.js を読むため）。
+     地図の絵（タイル）は外から読まない。場所は地図のアプリへのリンク（押した人が移るだけ）と、この画面の中の点の図で出す。 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.anthropic.com; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1d8a7a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="たびすけ">
+<meta name="referrer" content="no-referrer">
+<title>たびすけ</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<!-- iPhone のホーム画面のアイコンは PNG しか使わないので、app.js が icon.svg から PNG を描いて、ここを差し替える -->
+<link rel="apple-touch-icon" id="touchIcon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- 上の帯: 旅の選ぶ欄（予定・今日で使う） -->
+  <header class="top" id="top">
+    <select id="tripPick" aria-label="旅を選ぶ"></select>
+    <button type="button" id="newTrip" class="iconBtn" title="新しい旅" aria-label="新しい旅">＋</button>
+  </header>
+
+  <main id="main">
+    <!-- 予定 -->
+    <section id="planView" class="view" data-screen="travel.plan">
+      <div class="chips" id="planChips" role="tablist" aria-label="ジャンル"></div>
+      <div id="planBody"></div>
+      <details id="chatBox" class="chatBox">
+        <summary>💬 AI とのやりとり</summary>
+        <div id="chatLog"></div>
+      </details>
+    </section>
+
+    <!-- 今日 -->
+    <section id="todayView" class="view" data-screen="travel.today" hidden>
+      <div class="chips" id="dayChips" aria-label="日を選ぶ"></div>
+      <div class="genreBar" id="genreBar" aria-hidden="true"></div>
+      <div id="card" class="card" tabindex="0" aria-live="polite"></div>
+      <div class="cardNav">
+        <button type="button" id="cardUp" title="前の時間" aria-label="前の時間">▲</button>
+        <button type="button" id="cardLeft" title="前のジャンル" aria-label="前のジャンル">◀</button>
+        <button type="button" id="cardRight" title="次のジャンル" aria-label="次のジャンル">▶</button>
+        <button type="button" id="cardDown" title="次の時間" aria-label="次の時間">▼</button>
+      </div>
+      <p class="hint">上下にはらうと前後の時間、左右にはらうとジャンルが変わります</p>
+      <div class="blogRow">
+        <button type="button" id="makeBlog">📝 この日のブログを作る</button>
+        <span id="blogMsg" class="note"></span>
+      </div>
+    </section>
+
+    <!-- 旅の記録 -->
+    <section id="logView" class="view" data-screen="travel.log" hidden>
+      <div id="logList">
+        <div class="row">
+          <input type="search" id="logSearch" placeholder="🔎 キーワード" aria-label="キーワードで探す">
+          <select id="logSort" aria-label="並べ方">
+            <option value="new">新しい旅から</option>
+            <option value="old">古い旅から</option>
+          </select>
+        </div>
+        <ul id="tripList" class="tripList"></ul>
+      </div>
+      <div id="logDetail" hidden>
+        <button type="button" id="logBack">◀ 旅の一覧</button>
+        <h2 id="logTitle"></h2>
+        <div id="logBlogs"></div>
+      </div>
+    </section>
+
+    <!-- 設定 -->
+    <section id="settingsView" class="view" data-screen="travel.settings" hidden>
+      <h2>🔑 API キー</h2>
+      <div class="row">
+        <input type="password" id="apiKey" autocomplete="off" placeholder="sk-ant-…" aria-label="Claude の API キー">
+        <button type="button" id="saveKey">保存</button>
+        <button type="button" id="clearKey" class="danger">消す</button>
+      </div>
+      <p class="note">キーはこの端末のブラウザの中にだけ置きます。送り先は Anthropic の API だけです。</p>
+      <h2>🤖 モデル</h2>
+      <select id="model" aria-label="モデル"></select>
+      <input type="text" id="modelOther" placeholder="モデルの名前（英数字と - . _）" aria-label="その他のモデルの名前" hidden>
+      <h2>📤 ブログを書き出す</h2>
+      <div class="row">
+        <select id="exportTrip" aria-label="書き出す旅"></select>
+        <button type="button" id="exportBtn">ファイルにする</button>
+      </div>
+      <p class="note" id="exportMsg">写真を中に入れた 1 枚の HTML ファイルにします。メールに添付して送れます。</p>
+      <h2>💰 使った額（概算）</h2>
+      <p id="spendNow" class="note"></p>
+      <div class="row verRow">
+        <span>🏷️ <b id="verNow"></b></span>
+        <button type="button" id="checkVer">🔄 最新か確かめる</button>
+      </div>
+      <p id="verMsg" class="note"></p>
+      <p class="note">AI に送るのは、予定の欄に書いたメッセージと今の予定、ブログを作るときのその日の予定・メモ・小さくした写真・時刻・位置だけです。「今日」のメモは、ブログを作るまで送りません。</p>
+      <button type="button" id="resetAll" class="danger resetRow">全部消して初期化する</button>
+    </section>
+  </main>
+
+  <!-- 下の送る欄: 予定では AI へ、今日ではメモ（AI へは送らない） -->
+  <form id="sendBar" class="sendBar">
+    <div class="sendRow">
+      <button type="button" id="camBtn" class="iconBtn" title="写真を撮る" aria-label="写真を撮る" hidden>📷</button>
+      <button type="button" id="fileBtn" class="iconBtn" title="写真を読み込む" aria-label="写真を読み込む" hidden>🖼️</button>
+      <textarea id="msg" rows="1" maxlength="4000"></textarea>
+      <button type="submit" id="sendBtn">送る</button>
+    </div>
+    <p id="sendErr" class="error" role="alert"></p>
+    <input type="file" id="camInput" accept="image/*" capture="environment" hidden>
+    <input type="file" id="fileInput" accept="image/*" multiple hidden>
+  </form>
+
+  <nav class="tabs" data-screen="travel.tabs">
+    <button type="button" data-tab="plan" class="on" aria-label="予定"><span class="tabIcon" aria-hidden="true">🗓️</span><span class="tabName">予定</span></button>
+    <button type="button" data-tab="today" aria-label="今日"><span class="tabIcon" aria-hidden="true">☀️</span><span class="tabName">今日</span></button>
+    <button type="button" data-tab="log" aria-label="旅の記録"><span class="tabIcon" aria-hidden="true">📖</span><span class="tabName">旅の記録</span></button>
+    <button type="button" data-tab="settings" aria-label="設定"><span class="tabIcon" aria-hidden="true">⚙️</span><span class="tabName">設定</span></button>
+  </nav>
+
+  <!-- 写真を大きく見る -->
+  <div id="viewer" class="viewer" hidden>
+    <img id="viewerImg" alt="">
+    <p id="viewerText"></p>
+    <div class="row">
+      <button type="button" id="viewerDel" class="danger">🗑️ 消す</button>
+      <button type="button" id="viewerClose">閉じる</button>
+    </div>
+  </div>
+
+  <script src="core.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

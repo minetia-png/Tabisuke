@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- たびすけのロゴ（Issue #53）: 青緑の地に、お日さま・山・くねる道と、行き先のピン。この app で描いた -->
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="#1d8a7a"/>
+  <circle cx="330" cy="300" r="100" fill="#ffd166"/>
+  <path d="M64 640 L300 410 L430 530 L560 380 L960 700 L960 760 L64 760 Z" fill="#14695d"/>
+  <path d="M64 760 L960 760 L960 760 Q960 960 760 960 L264 960 Q64 960 64 760 Z" fill="#0f554b"/>
+  <path d="M210 900 C 330 780, 560 860, 520 740 S 640 600, 700 560" fill="none" stroke="#fff8e7" stroke-width="44" stroke-linecap="round" stroke-dasharray="70 50"/>
+  <path d="M700 300 C 610 300 560 368 560 440 C 560 540 700 640 700 640 C 700 640 840 540 840 440 C 840 368 790 300 700 300 Z" fill="#ef476f" stroke="#fff8e7" stroke-width="22" stroke-linejoin="round"/>
+  <circle cx="700" cy="440" r="52" fill="#fff8e7"/>
+</svg>
