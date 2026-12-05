@@ -54,6 +54,11 @@ main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .bubble { padding: 8px 12px; border-radius: 12px; margin: 6px 0; white-space: pre-wrap; max-width: 90%; }
 .bubble.me { background: #1d8a7a; color: #fff; margin-left: auto; }
 .bubble.ai { background: #fff; border: 1px solid #d5e9e4; }
+/* AI がウェブで調べたページ（#68） */
+.sources { font-size: 13px; margin: 4px 0 8px; }
+.sources summary { min-height: 32px; display: flex; align-items: center; cursor: pointer; color: #14695d; }
+.sources ul { margin: 4px 0; padding-left: 18px; }
+.sources a { color: #14695d; word-break: break-all; }
 
 /* 地図の図 */
 .mapSvg { width: 100%; height: auto; background: #e7f4f1; border-radius: 12px; display: block; }
@@ -65,11 +70,19 @@ main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .legend { font-size: 12px; color: #5b6f6c; margin: 4px 0; }
 .lgPlan { color: #1d8a7a; }
 .lgAct { color: #f08c00; }
+/* 自動で記録した足あと（#79） */
+.mapSvg .trackLine { fill: none; stroke: #7a5cc4; stroke-width: 1.5; opacity: .8; }
+.mapSvg .trackPt { fill: #7a5cc4; }
+.lgTrack { color: #7a5cc4; }
 
 /* 今日のカード（上下・左右にはらう） */
-.genreBar { display: flex; justify-content: center; gap: 8px; font-size: 15px; margin: 2px 0 6px; flex-wrap: wrap; }
-.genreBar span { opacity: .45; }
-.genreBar span.on { opacity: 1; font-weight: 700; color: #14695d; }
+/* ジャンルの印は押せる（#77）。見た目は前と同じ小さな印のまま、押す所だけ 40px 以上に広げる */
+/* 幅は 30px（決まった 9 つが iPhone の幅で 1 行に入る）、高さは 40px */
+.genreBar { display: flex; justify-content: center; gap: 1px; font-size: 15px; margin: 0 0 4px; flex-wrap: wrap; }
+.genreBar button { border: 0; background: transparent; border-radius: 99px; padding: 4px 3px; min-width: 30px; min-height: 40px; opacity: .5; white-space: nowrap; }
+.genreBar button.on { padding: 4px 10px; }
+.genreBar button.on { opacity: 1; font-weight: 700; color: #14695d; background: #dff1ed; }
+.genreBar button:active { background: #cfe9e3; }
 .card { position: relative; background: #fff; border: 1px solid #d5e9e4; border-radius: 18px; padding: 16px; min-height: 52vh; box-shadow: 0 2px 10px rgba(20, 105, 93, .08); touch-action: none; user-select: none; -webkit-user-select: none; outline: none; }
 .card:focus-visible { border-color: #1d8a7a; }
 .cardHead { font-size: 14px; color: #14695d; font-weight: 700; padding-right: 110px; }
@@ -84,7 +97,13 @@ main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .cmp .early { color: #136f9c; }
 .cardNav { display: flex; justify-content: center; gap: 10px; margin-top: 10px; }
 .hint { text-align: center; font-size: 12px; color: #5b6f6c; margin: 6px 0; }
-.blogRow { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 10px; }
+/* ブログのカード（#77）: 残した数・前のブログ・作るボタンを縦に並べる */
+.blogCard { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 18px; text-align: center; }
+.blogCard p { margin: 0; }
+.blogCount { font-size: 18px; }
+.blogCount b { font-size: 26px; color: #14695d; font-variant-numeric: tabular-nums; }
+.blogCard button.primary { background: #1d8a7a; border-color: #1d8a7a; color: #fff; font-weight: 700; font-size: 17px; padding: 12px 18px; min-height: 52px; }
+.blogCard #blogMsg { min-height: 1.6em; }
 
 /* カードの右上の写真（邪魔にならない小さな帯）と下のメモ */
 .thumbs { position: absolute; top: 10px; right: 10px; display: flex; gap: 4px; max-width: 120px; flex-wrap: wrap; justify-content: flex-end; }
@@ -97,7 +116,13 @@ main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .sendBar { flex: none; background: #fff; border-top: 1px solid #d5e9e4; padding: 6px 8px; }
 .sendRow { display: flex; gap: 6px; align-items: flex-end; max-width: 760px; margin: 0 auto; }
 .sendRow textarea { flex: 1; resize: none; min-height: 44px; max-height: 120px; line-height: 1.4; }
+/* ヒントは 1 行だけ。入らない幅では折り返さずに「…」で切る（2 行になると下が欄の外に出て読めない。#69） */
+.sendRow textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #7d918d; }
 .sendRow .iconBtn { flex: none; }
+/* 📷 を押すと上に出る「撮る」「読み込む」の窓（#78） */
+.sendRow { position: relative; }
+.photoMenu { position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 5; display: flex; flex-direction: column; gap: 6px; padding: 8px; background: #fff; border: 1px solid #b9d6d0; border-radius: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.2); }
+.photoMenu button { text-align: left; white-space: nowrap; min-width: 9em; }
 
 /* 下のタブ */
 .tabs { display: flex; background: #1d8a7a; flex: none; padding-bottom: env(safe-area-inset-bottom); }
@@ -124,11 +149,70 @@ main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 
 @media (prefers-color-scheme: dark) {
   body { background: #0f1f1d; color: #e3f1ee; }
-  .top, .sendBar, .card, .aiSay, .bubble.ai, .blog { background: #17302c; border-color: #2a4a45; }
+  .top, .sendBar, .photoMenu, .card, .aiSay, .bubble.ai, .blog { background: #17302c; border-color: #2a4a45; }
   button, input, textarea, select { background: #17302c; border-color: #2a4a45; }
   .note, .itSub, .legend, .hint, .chip small, h3 small, .cardHead small, .bigTime small, .tripList small { color: #9fbcb6; }
-  .itTime, .bigTime, h3, .cardHead, .genreBar span.on, .chatBox summary { color: #7fd6c6; }
+  .genreBar button, .genreBar button:active { background: transparent; }
+  .genreBar button.on { background: #1f423c; }
+  .itTime, .bigTime, h3, .cardHead, .genreBar button.on, .blogCount b, .chatBox summary, .sources summary, .sources a { color: #7fd6c6; }
   .mapSvg { background: #1c3a35; }
   .tabs button.on { background: #0f1f1d; color: #7fd6c6; }
   a { color: #7cc4e8; }
+}
+
+/* ───── 見た目の仕上げ（Issue #81。機能と並びは変えない）─────
+   上の決まりは残し、どの画面にも同じように当てる決まり（キーの枠・押した手ごたえ・影）と、読みにくかった色の直しを足す。
+   --main 主役の色 / --main-ink 主役の色の字（暗い画面では明るい色）/ --main-ring 入力の欄を選んだときの輪 / --shadow 面の影 */
+:root {
+  --main: #1d8a7a; --main-ink: #14695d; --main-ring: rgba(29, 138, 122, .28);
+  --shadow: 0 1px 2px rgba(20, 105, 93, .08), 0 3px 10px rgba(20, 105, 93, .07);
+  accent-color: #1d8a7a;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --main-ink: #7fd6c6; --main-ring: rgba(127, 214, 198, .32); --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 3px 10px rgba(0, 0, 0, .3); }
+}
+/* キー（Tab）で選んだ所の枠と、入力の欄を選んだときの輪 */
+:where(button, a, summary, [tabindex]):focus-visible { outline: 2px solid var(--main-ink); outline-offset: 2px; }
+.tabs button:focus-visible { outline-color: #fff; outline-offset: -3px; }
+:where(input, textarea, select):focus { outline: 2px solid transparent; border-color: var(--main); box-shadow: 0 0 0 3px var(--main-ring); }
+/* 押した手ごたえ（少し縮む）と、ポインターを置いたときの枠（PC） */
+button { transition: transform .06s ease-out, background-color .12s, border-color .12s, box-shadow .12s; -webkit-tap-highlight-color: transparent; }
+:where(button):where(:not(:disabled)):active { transform: scale(.97); }
+@media (hover: hover) and (pointer: fine) {
+  :where(button):where(:not(:disabled)):hover { border-color: var(--main); }
+  .tabs button:not(.on):hover { background: rgba(255, 255, 255, .12); }
+}
+@media (prefers-reduced-motion: reduce) { button { transition: none; } }
+/* 主な操作（送る・ブログを作る・選んだ札）と面（AI の一言・ブログ・旅の一覧）に影 */
+button[type="submit"], .blogCard button.primary, .chip.on { box-shadow: 0 2px 6px rgba(29, 138, 122, .3); }
+.aiSay, .bubble.ai, .blog, .tripList button { box-shadow: var(--shadow); }
+/* 下のタブ: 字を白に（前の薄い緑は読みにくかった）。選んだタブは下の角を丸めて、上の中身から下がった札に見せる */
+.tabs { box-shadow: 0 -2px 10px rgba(0, 0, 0, .1); }
+.tabs button { color: #fff; }
+.tabs button.on { color: #14695d; border-radius: 0 0 14px 14px; }
+/* 設定: 見出しごとに細い線で区切る */
+#settingsView h2 { padding-top: 16px; border-top: 1px solid #d5e9e4; }
+#settingsView h2:first-child { padding-top: 0; border-top: 0; margin-top: 8px; }
+/* チェックボックスは決まった大きさにして、説明の文を横に並べる（前は入力の欄と同じ決まりが当たり、横いっぱいに広がっていた） */
+input[type="checkbox"], input[type="radio"] { flex: none; width: 22px; height: 22px; min-height: 0; padding: 0; margin: 2px 0 0; }
+label.row { flex-wrap: nowrap; align-items: flex-start; cursor: pointer; }
+/* 写真を大きく見る窓のボタン: 地が白なので字は濃い色に（前は白い地に白い字で「閉じる」が読めなかった） */
+.viewer button { color: #1f2d2b; }
+.viewer button.danger { color: #c0392b; }
+@media (prefers-color-scheme: dark) {
+  .tabs button.on { color: #7fd6c6; }
+  #settingsView h2 { border-top-color: #2a4a45; }
+  /* 暗い画面で沈んでいた字と線 */
+  .error, button.danger, .cmp .late { color: #ff8f85; }
+  button.danger { border-color: #7a3a34; }
+  .viewer button.danger { color: #c0392b; }
+  .cmp .early { color: #7cc4e8; }
+  .memos { color: #9fbcb6; }
+  .item, .memos, .older { border-color: #2a4a45; }
+  .cmp th, .cmp td { border-color: #2a4a45; }
+  .mapSvg .planLine { stroke: #5fd3bf; }
+  .mapSvg .trackLine { stroke: #b197fc; }
+  .mapSvg .trackPt { fill: #b197fc; }
+  .lgPlan { color: #5fd3bf; }
+  .lgTrack { color: #b197fc; }
 }

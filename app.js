@@ -60,7 +60,7 @@
   }
 
   // ---- 状態 ----
-  let settings = { apiKey: "", model: C.DEFAULT_MODEL };
+  let settings = { apiKey: "", model: C.DEFAULT_MODEL, webSearch: true, track: true, trackMin: C.TRACK_DEFAULT };
   let spend = { usd: 0, calls: 0 };
   let trips = [];          // 全部の旅
   let records = [];        // 全部のメモと写真の記録（中身は小さい。写真の本体は photos）
@@ -126,25 +126,88 @@
     });
   }
 
-  // ---- AI に送る ----
-  async function callAi(o) {
-    const r = C.buildRequest(settings, o);
-    let res;
+  // ---- 位置の自動の記録（足あと。#79）----
+  // たびすけを開いている（画面に出ている）間だけ、今日が旅の日の旅に、決めた間隔で今の位置を残す。
+  // ブラウザは閉じている間・ほかのアプリの裏では位置を取れないので、戻ってきたときにすぐ 1 回取る。
+  // 置き場は kv の "track:<旅の id>"（[{at, lat, lng}]）。この端末にだけ置き、AI にも書き出しにも入れない。
+  let tracks = {};
+  let trackBusy = false, trackTried = 0, trackNote = "";
+  async function trackTick() {
+    if (trackBusy || !C.trackOn(settings) || document.visibilityState !== "visible") return;
+    const now = Date.now();
+    const t = C.trackTrip(trips, tripId, now);
+    if (!t) return;
+    const list = tracks[t.id] || [];
+    const min = C.trackMinutes(settings);
+    const last = list.length ? list[list.length - 1].at : 0;
+    if (!C.trackDue(last, now, min) || !C.trackDue(trackTried, now, min)) return;
+    trackBusy = true;
+    trackTried = now;
     try {
-      res = await fetch(r.url, { method: "POST", headers: r.headers, body: JSON.stringify(r.body), credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" });
-    } catch (e) {
-      throw new Error("AI に届きませんでした。ネットにつながっていないか、このページを配ったサイトの決まり（CSP）が Anthropic への通信を許していません: " + e.message);
+      const pos = await getPos();
+      if (!pos) { trackNote = "⚠️ " + C.localTime(now) + " は位置を取れませんでした（端末かブラウザの位置情報の許可を確かめてください）"; return; }
+      tracks[t.id] = C.addTrack(list, { at: Date.now(), lat: pos.lat, lng: pos.lng }, C.TRACK_MAX);
+      trackNote = "";
+      await put("kv", tracks[t.id], "track:" + t.id);
+      if (ui.tab === "today" && t.id === tripId && plan() && genre() === "map") renderCard();
+    } catch (e) { /* 残せなくても、次の回にまた試す */ } finally {
+      trackBusy = false;
+      if (ui.tab === "settings") renderTrack();
     }
-    const v = await res.json().catch(() => ({}));
-    if (res.ok && v.usage) {
-      spend = { usd: spend.usd + C.costOf(r.body.model, v.usage), calls: spend.calls + 1 };
-      await put("kv", spend, "spend");
+  }
+  function renderTrack() {
+    const on = C.trackOn(settings);
+    $("trackOn").checked = on;
+    $("trackMin").innerHTML = C.TRACK_INTERVALS.map((m) => '<option value="' + m + '">' + m + " 分ごと</option>").join("");
+    $("trackMin").value = String(C.trackMinutes(settings));
+    $("trackMin").disabled = !on;
+    const total = Object.values(tracks).reduce((n, l) => n + l.length, 0);
+    const t = on ? C.trackTrip(trips, tripId, Date.now()) : null;
+    let s;
+    if (!on) s = "切っています。";
+    else if (!t) s = "今日が旅の日の予定が無いので、今は記録していません。";
+    else {
+      const today = C.trackOfDay(tracks[t.id] || [], C.localDate(Date.now()));
+      s = "📍 「" + t.title + "」に記録しています。今日は " + today.length + " 点" + (today.length ? "（最後は " + C.localTime(today[today.length - 1].at) + "）" : "") + "。";
     }
-    if (!res.ok) throw new Error("AI の返事がエラーでした（" + res.status + "）: " + ((v.error && v.error.message) || "（説明なし）"));
-    const rep = C.readReply(v);
-    if (rep.cut) throw new Error("AI の返事が長すぎて途中で切れました。日数を分けて頼むか、ほかのモデルで試してください");
-    if (!rep.text.trim()) throw new Error("AI の返事に文がありませんでした");
-    return rep.text;
+    $("trackNow").textContent = s + "　この端末にある足あとは全部で " + total + " 点。" + (on && trackNote ? "　" + trackNote : "");
+    $("trackClear").disabled = !total;
+  }
+
+  // ---- AI に送る ----
+  // 返事は文。o.withSources のときは { text, sources }（ウェブで調べたときの出典。#68）
+  async function callAi(o) {
+    let messages = o.messages.slice();
+    let text = "", sources = [], done = [];   // done: 止まるまでに返ってきた中身（続きを頼むときに、そのまま付けて返す）
+    // 検索が長いと、サーバーが途中で止めて（pause_turn）続きを待つ。止まった返事をそのまま付けて 2 回まで続きを頼む
+    for (let round = 0; round < 3; round++) {
+      const r = C.buildRequest(settings, Object.assign({}, o, { messages }));
+      let res;
+      try {
+        res = await fetch(r.url, { method: "POST", headers: r.headers, body: JSON.stringify(r.body), credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" });
+      } catch (e) {
+        throw new Error("AI に届きませんでした。ネットにつながっていないか、このページを配ったサイトの決まり（CSP）が Anthropic への通信を許していません: " + e.message);
+      }
+      const v = await res.json().catch(() => ({}));
+      if (res.ok && v.usage) {
+        spend = { usd: spend.usd + C.costOf(r.body.model, v.usage), calls: spend.calls + 1 };
+        await put("kv", spend, "spend");
+      }
+      if (!res.ok) {
+        const hint = r.body.tools ? "（ウェブで調べるのに対応していないモデルか、組織の設定で検索が止められているときは、⚙️ 設定の「ウェブで調べる」を切ると送れます）" : "";
+        throw new Error("AI の返事がエラーでした（" + res.status + "）: " + ((v.error && v.error.message) || "（説明なし）") + hint);
+      }
+      const rep = C.readReply(v);
+      text += rep.text;
+      for (const s of rep.sources) if (!sources.some((x) => x.url === s.url) && sources.length < 8) sources.push(s);
+      if (rep.cut) throw new Error("AI の返事が長すぎて途中で切れました。日数を分けて頼むか、ほかのモデルで試してください");
+      if (!rep.paused) break;
+      done = done.concat(Array.isArray(v.content) ? v.content : []);
+      messages = o.messages.concat([{ role: "assistant", content: done }]);
+      if (round === 2) throw new Error("AI が調べものの途中で止まりました。もう一度送ってください");
+    }
+    if (!text.trim()) throw new Error("AI の返事に文がありませんでした");
+    return o.withSources ? { text, sources } : text;
   }
 
   // ---- タブ ----
@@ -160,8 +223,9 @@
     $("sendErr").textContent = "";
     const memo = tab === "today";
     $("camBtn").hidden = !memo;
-    $("fileBtn").hidden = !memo;
-    $("msg").placeholder = memo ? "📝 メモ（この画面に紐づけて残す。AI には送りません）" : (plan() ? "💬 AI に直してほしいことを書く（例: 2 日目の昼を海鮮に）" : "💬 旅のタイトル・日数・行きたい所・ホテル・交通などのメモを書いて送ると、AI が予定を作ります");
+    $("photoMenu").hidden = true;
+    $("camBtn").setAttribute("aria-expanded", "false");
+    setHint();
     $("sendBtn").textContent = memo ? "残す" : "送る";
     if (tab === "plan") renderPlan();
     if (tab === "today") { pickToday(); renderToday(); }
@@ -170,6 +234,12 @@
     document.getElementById("main").scrollTop = 0;
   }
   for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => show(b.dataset.tab));
+  // 送る欄のヒント（短い文。#69）。読み上げには長い説明を渡す
+  function setHint() {
+    const k = ui.tab === "today" ? "memo" : plan() ? "plan" : "newPlan";
+    $("msg").placeholder = C.PLACEHOLDERS[k];
+    $("msg").setAttribute("aria-label", k === "memo" ? "メモ（この画面に紐づけて残す。AI には送りません）" : k === "plan" ? "AI に直してほしいこと（例: 2 日目の昼を海鮮に）" : "旅のメモ（タイトル・日数・行きたい所・ホテル・交通など）。送ると AI が予定を作ります");
+  }
 
   // ---- 旅の選ぶ欄 ----
   function renderTripPick() {
@@ -196,7 +266,8 @@
   });
 
   // ---- 予定 ----
-  const PLAN_CHIPS = [["all", "🗓️ スケジュール"], ...C.KINDS.slice(0, 5).map((k) => [k[0], k[2] + " " + k[1]]), ["map", "🗺️ マップ"], ["more", "🍱 名物・メモ"]];
+  // 札: スケジュール・決まったジャンル・予定で足したジャンル（#69）・マップ・名物とメモ
+  const planChips = (p) => [["all", "🗓️ スケジュール"], ...C.planKinds(p).filter((k) => k[0] !== "other").map((k) => [k[0], k[2] + " " + k[1]]), ["map", "🗺️ マップ"], ["more", "🍱 名物・メモ"]];
   function chipsHtml(list, on, attr) {
     return list.map((c) => '<button type="button" class="chip' + (c[0] === on ? " on" : "") + '" ' + attr + '="' + esc(c[0]) + '">' + esc(c[1]) + "</button>").join("");
   }
@@ -205,7 +276,7 @@
     const links = '<a href="' + esc(C.mapUrl(it)) + '" target="_blank" rel="noopener noreferrer">📍 地図</a>' +
       (prev ? ' <a href="' + esc(C.routeUrl(prev, it)) + '" target="_blank" rel="noopener noreferrer">🚃 ここへの道</a>' : "");
     return '<li class="item k-' + esc(it.kind) + '"><div class="itTime">' + esc(it.time || "--:--") + (it.end ? "<small>〜" + esc(it.end) + "</small>" : "") + "</div>" +
-      '<div class="itBody"><div class="itTitle">' + C.kindIcon(it.kind) + " " + esc(it.title) + "</div>" +
+      '<div class="itBody"><div class="itTitle">' + esc(C.kindIcon(it.kind, plan())) + " " + esc(it.title) + "</div>" +
       (it.place ? '<div class="itSub">' + esc(it.place) + "</div>" : "") +
       (it.hours || it.price ? '<div class="itSub">' + (it.hours ? "🕘 " + esc(it.hours) + " " : "") + (it.price ? "💴 " + esc(it.price) : "") + "</div>" : "") +
       (it.note ? '<div class="itNote">' + esc(it.note) + "</div>" : "") + opts + '<div class="itLinks">' + links + "</div></div></li>";
@@ -217,9 +288,11 @@
   function renderPlan() {
     renderTripPick();
     const p = plan(), t = trip();
-    $("planChips").innerHTML = p ? chipsHtml(PLAN_CHIPS, ui.planGenre, "data-g") : "";
+    // 予定を直して、選んでいた足したジャンルが無くなったらスケジュールへ
+    if (p && !planChips(p).some((c) => c[0] === ui.planGenre)) ui.planGenre = "all";
+    $("planChips").innerHTML = p ? chipsHtml(planChips(p), ui.planGenre, "data-g") : "";
     const last = t && t.chat.length ? t.chat[t.chat.length - 1] : null;
-    const say = last && last.role === "assistant" && last.text ? '<p class="aiSay">💬 ' + esc(last.text) + "</p>" : "";
+    const say = last && last.role === "assistant" && last.text ? '<p class="aiSay">💬 ' + esc(last.text) + "</p>" + sourcesHtml(last.sources) : "";
     let h = "";
     if (!p) {
       h = '<div class="empty"><p>🧳 まだ予定がありません。</p><p>下の欄に、旅のメモを書いて送ってください。AI が予定を作ります。</p>' +
@@ -236,9 +309,18 @@
         return items.length ? dayHead(p, i) + '<ul class="items">' + items.map(([it, prev]) => itemHtml(it, prev)).join("") + "</ul>" : "";
       }).join("") || '<p class="note">このジャンルの予定はありません。</p>';
     }
+    if (p && !C.hasDates(p)) h = '<p class="aiSay">🗓️ 旅の日付がまだ決まっていません。下の欄で AI に伝えてください（例: 「12/20 から」）。日付が入ると、その日に「今日」に出ます。</p>' + h;
+    if (p) h += '<p class="note">下の欄から AI に直してもらえます（例: 「2 日目の昼を海鮮に」「温泉をまとめたジャンルを足して」）。</p>';
     $("planBody").innerHTML = say + h;
     $("chatBox").hidden = !t || !t.chat.length;
-    $("chatLog").innerHTML = t ? t.chat.map((c) => '<p class="bubble ' + (c.role === "user" ? "me" : "ai") + '">' + esc(c.text) + "</p>").join("") : "";
+    $("chatLog").innerHTML = t ? t.chat.map((c) => '<p class="bubble ' + (c.role === "user" ? "me" : "ai") + '">' + esc(c.text) + "</p>" + (c.role === "user" ? "" : sourcesHtml(c.sources))).join("") : "";
+  }
+  // AI がウェブで調べたときの出典（#68）。押すと別のタブで開く（このページからは通信しない）
+  function sourcesHtml(list) {
+    const ok = (Array.isArray(list) ? list : []).map((s) => ({ url: C.safeUrl(s && s.url), title: s && s.title })).filter((s) => s.url);
+    if (!ok.length) return "";
+    return '<details class="sources"><summary>🔎 調べたページ（' + ok.length + "）</summary><ul>" +
+      ok.map((s) => '<li><a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer">' + esc(s.title || s.url) + "</a></li>").join("") + "</ul></details>";
   }
   $("planChips").addEventListener("click", (e) => {
     const b = e.target.closest("[data-g]");
@@ -248,16 +330,20 @@
   });
 
   // 地図の図（点と線だけ）。plan は予定の場所、act は実際の位置（記録・着いた）
-  function mapSvg(items, act, w, h) {
-    const pts = C.project([...items.map((it, i) => ({ lat: it.lat, lng: it.lng, n: i + 1, kind: "plan" })), ...act.map((a) => ({ ...a, kind: "act" }))], w, h, 22);
+  // track は自動で記録した足あと（#79。細い線と小さい点）
+  function mapSvg(items, act, w, h, track) {
+    track = track || [];
+    const pts = C.project([...items.map((it, i) => ({ lat: it.lat, lng: it.lng, n: i + 1, kind: "plan" })), ...act.map((a) => ({ ...a, kind: "act" })), ...track.map((a) => ({ ...a, kind: "track" }))], w, h, 22);
     if (!pts.length) return '<p class="note">位置の分かる場所がありません（予定の場所は 📍 地図 で開けます）。</p>';
-    const pl = pts.filter((p) => p.kind === "plan"), ac = pts.filter((p) => p.kind === "act");
+    const pl = pts.filter((p) => p.kind === "plan"), ac = pts.filter((p) => p.kind === "act"), tr = pts.filter((p) => p.kind === "track");
     const line = (arr, cls) => (arr.length > 1 ? '<polyline class="' + cls + '" points="' + arr.map((p) => p.x.toFixed(1) + "," + p.y.toFixed(1)).join(" ") + '"/>' : "");
     return '<svg class="mapSvg" viewBox="0 0 ' + w + " " + h + '" role="img" aria-label="予定の場所と実際の位置の図">' +
-      line(pl, "planLine") + line(ac, "actLine") +
+      line(pl, "planLine") + line(tr, "trackLine") +
+      tr.map((p) => '<circle class="trackPt" cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="2.5"><title>足あと ' + esc(C.localTime(p.at || 0)) + "</title></circle>").join("") +
+      line(ac, "actLine") +
       pl.map((p) => '<g><circle class="planPt" cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="10"/><text x="' + p.x.toFixed(1) + '" y="' + (p.y + 4).toFixed(1) + '" text-anchor="middle">' + p.n + "</text></g>").join("") +
       ac.map((p) => '<circle class="actPt" cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="6"><title>実際 ' + esc(C.localTime(p.at || 0)) + "</title></circle>").join("") +
-      "</svg>" + '<p class="legend"><span class="lgPlan">●</span> 予定の場所（番号は時間の順） ' + (act.length ? '<span class="lgAct">●</span> 実際の位置' : "") + "</p>";
+      "</svg>" + '<p class="legend"><span class="lgPlan">●</span> 予定の場所（番号は時間の順） ' + (act.length ? '<span class="lgAct">●</span> 実際の位置 ' : "") + (track.length ? '<span class="lgTrack">●</span> 足あと（自動の記録）' : "") + "</p>";
   }
 
   // 予定の欄から AI に送る
@@ -272,23 +358,42 @@
       await saveTrip(t);
       await put("kv", tripId, "current");
     }
-    const reply = await callAi({ system: C.PLAN_SYSTEM, maxTokens: C.PLAN_MAX_TOKENS, messages: [{ role: "user", content: C.planUserMessage(t.plan, t.chat, text) }] });
-    const r = C.parsePlanReply(reply);
+    const search = C.searchOn(settings);
+    const reply = await callAi({
+      system: C.planSystem(search), maxTokens: C.PLAN_MAX_TOKENS, tools: search ? [C.WEB_SEARCH_TOOL] : [], withSources: true,
+      messages: [{ role: "user", content: C.planUserMessage(t.plan, t.chat, text, C.localDate(Date.now())) }]
+    });
+    const r = C.parsePlanReply(reply.text);
     t.plan = r.plan;
     t.title = r.plan.title;
-    t.chat.push({ role: "user", text, at: Date.now() }, { role: "assistant", text: r.reply || "予定を直しました。", at: Date.now() });
+    const ai = { role: "assistant", text: r.reply || "予定を直しました。", at: Date.now() };
+    if (reply.sources.length) ai.sources = reply.sources;
+    t.chat.push({ role: "user", text, at: Date.now() }, ai);
     t.chat = t.chat.slice(-40);
     await saveTrip(t);
   }
 
   // ---- 今日 ----
+  // 日付の無い予定で、まだ「日付なしのまま見る」を押していない（#70）
+  const undatedHold = () => !!plan() && !C.hasDates(plan()) && ui.undatedOk !== tripId;
   function pickToday() {
     const p = plan();
     if (!p) return;
     if (ui.dayTrip !== tripId) { ui.dayTrip = tripId; ui.day = C.pickDay(p, C.localDate(Date.now())); ui.genre = 0; resetIdx(); }
     if (ui.day >= p.days.length) ui.day = 0;
   }
-  const genre = () => C.GENRES[ui.genre][0];
+  // めくるジャンルは予定ごと（予定で足したジャンルが入る。#69）。予定を直して数が減ったら「いま」へ
+  // いちばん後ろに「ブログ」のカードを足す（#77）。「いま」から右へはらうと 1 回で着く。
+  // id を # で始めて、予定で足すジャンルの id（英小文字で始まる）と重ならないようにする
+  const BLOG_GENRE = ["#blog", "ブログ", "✍️"];
+  const genreList = () => [...C.planGenres(plan()), BLOG_GENRE];
+  function genreRow() {
+    const gs = genreList();
+    if (ui.genre >= gs.length) ui.genre = 0;
+    return gs[ui.genre];
+  }
+  const genre = () => genreRow()[0];
+  const genreHead = () => esc(genreRow()[2]) + " " + esc(genreRow()[1]);
   function dayItems() {
     const p = plan();
     if (!p || !p.days[ui.day]) return [];
@@ -306,6 +411,7 @@
   function screenKey() {
     const g = genre();
     if (g === "map" || g === "compare") return "#" + g;
+    if (g === "#blog") return g;
     const it = dayItems()[ui.idx];
     return it ? C.itemKey(it) : "#" + g;
   }
@@ -318,17 +424,32 @@
       $("dayChips").innerHTML = "";
       $("genreBar").innerHTML = "";
       $("card").innerHTML = '<div class="empty"><p>🗓️ まだ予定がありません。</p><p>「予定」で AI に作ってもらうと、ここに今の時間の予定が出ます。</p></div>';
-      $("makeBlog").disabled = true;
       return;
     }
-    $("makeBlog").disabled = false;
+    // 日付の無い予定は、今日の予定として出さない（#70）。「このまま見る」で、日付なしのまま 1 日目から見られる
+    if (undatedHold()) {
+      $("dayChips").innerHTML = "";
+      $("genreBar").innerHTML = "";
+      $("card").innerHTML = '<div class="empty"><p>🗓️ この旅は日付がまだ決まっていません。</p><p>「予定」の欄で AI に旅の日付を伝えると（例: 「12/20 から」）、その日にここに今の時間の予定が出ます。</p>' +
+        '<p><button type="button" data-act="undatedOk">日付なしのまま見る</button></p></div>';
+      return;
+    }
     $("dayChips").innerHTML = p.days.map((d, i) => {
       const date = C.dayDate(p, i);
       return '<button type="button" class="chip' + (i === ui.day ? " on" : "") + '" data-day="' + i + '">' + esc(d.label) + (date ? "<small>" + esc(date.slice(5).replace("-", "/")) + "</small>" : "") + "</button>";
     }).join("");
-    $("genreBar").innerHTML = C.GENRES.map((g, i) => '<span class="' + (i === ui.genre ? "on" : "") + '">' + g[2] + (i === ui.genre ? " " + esc(g[1]) : "") + "</span>").join("");
+    genreRow();
+    // ジャンルの印は押してもそこへ移れる（#77。はらわなくても「✍️ ブログ」へ 1 回で行ける）
+    $("genreBar").innerHTML = genreList().map((g, i) => '<button type="button" data-genre="' + i + '" class="' + (i === ui.genre ? "on" : "") + '" aria-label="' + esc(g[1]) + '"' + (i === ui.genre ? ' aria-current="true"' : "") + ">" + esc(g[2]) + (i === ui.genre ? " " + esc(g[1]) : "") + "</button>").join("");
     renderCard();
   }
+  $("genreBar").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-genre]");
+    if (!b || !plan() || undatedHold()) return;
+    ui.genre = +b.dataset.genre;
+    resetIdx();
+    renderToday();
+  });
   $("dayChips").addEventListener("click", (e) => {
     const b = e.target.closest("[data-day]");
     if (!b) return;
@@ -338,6 +459,7 @@
   });
 
   async function renderCard() {
+    if (undatedHold()) { renderToday(); return; }
     const p = plan(), t = trip(), g = genre();
     const date = C.dayDate(p, ui.day);
     const recs = dayRecords(ui.day);
@@ -349,25 +471,38 @@
         ...items.map((it) => t.actual[C.itemKey(it)]).filter((a) => a && a.lat !== null && a.lat !== undefined),
         ...recs.filter((r) => r.lat !== null && r.lat !== undefined)
       ].sort((a, b) => a.at - b.at);
-      h = '<div class="cardHead">🗺️ マップ <small>予定と実際の位置</small></div>' + mapSvg(items, act, 340, 260) + routeLink(items);
+      h = '<div class="cardHead">🗺️ マップ <small>予定と実際の位置</small></div>' + mapSvg(items, act, 340, 260, C.trackOfDay(tracks[t.id], date)) + routeLink(items);
     } else if (g === "compare") {
       const rows = C.compare(p.days[ui.day].items, t.actual, date);
       h = '<div class="cardHead">⚖️ 予定と実際 <small>「✅ 着いた」で記録した時刻</small></div><table class="cmp"><tr><th>予定</th><th>実際</th><th></th><th>ずれ</th></tr>' +
-        rows.map((r) => "<tr><td>" + esc(r.item.time || "--:--") + "</td><td>" + (r.actual ? esc(C.localTime(r.actual.at)) : "—") + "</td><td>" + C.kindIcon(r.item.kind) + " " + esc(r.item.title) +
+        rows.map((r) => "<tr><td>" + esc(r.item.time || "--:--") + "</td><td>" + (r.actual ? esc(C.localTime(r.actual.at)) : "—") + "</td><td>" + esc(C.kindIcon(r.item.kind, p)) + " " + esc(r.item.title) +
           '</td><td class="' + (r.diff > 15 ? "late" : r.diff !== null && r.diff < -15 ? "early" : "") + '">' + esc(C.diffLabel(r.diff)) + "</td></tr>").join("") + "</table>";
+    } else if (g === "#blog") {
+      // ブログのカード（#77）: この日に残した数・前のブログ・作るボタンを 1 枚に。前は画面のいちばん下にボタンがあり、カードの上をはらっても届かなかった
+      const prev = blogs.filter((b) => b.tripId === t.id && b.day === ui.day).sort((a, b) => b.at - a.at)[0] || null;
+      const fresh = C.newRecords(recs, prev);
+      const nMemo = recs.filter((r) => r.text).length, nPhoto = recs.filter((r) => r.photoId).length;
+      const note = blogNote && blogNote.trip === tripId && blogNote.day === ui.day ? blogNote.text : "";
+      h = '<div class="cardHead">✍️ ブログ <small>' + esc(p.days[ui.day].label) + (date ? " " + esc(date.slice(5).replace("-", "/")) : "") + "</small></div>" +
+        '<div class="blogCard"><p class="blogCount">📝 メモ <b>' + nMemo + "</b>　📷 写真 <b>" + nPhoto + "</b></p>" +
+        '<p class="note">' + (prev ? "前のブログ「" + esc(prev.title) + "」（" + esc(C.localTime(prev.at)) + " に作成）から、新しく増えたのは " + fresh.length + " 件です。" :
+          recs.length ? "この日のメモと写真から、AI がブログを書きます。" : "この日のメモと写真がまだありません。下の欄で残すと、ここから作れます。") + "</p>" +
+        '<button type="button" class="primary" data-act="makeBlog"' + (busy || !fresh.length ? " disabled" : "") + ">📝 この日のブログを作る</button>" +
+        '<p class="note" id="blogMsg" role="status">' + esc(note) + "</p>" +
+        (prev ? '<button type="button" data-act="openLog">📖 旅の記録で読む</button>' : "") + "</div>";
     } else {
       const items = dayItems();
       if (!items.length) {
-        h = '<div class="cardHead">' + C.GENRES[ui.genre][2] + " " + esc(C.GENRES[ui.genre][1]) + '</div><p class="note">この日の予定に、このジャンルはありません。左右にはらうとほかのジャンルへ。</p>';
+        h = '<div class="cardHead">' + genreHead() + '</div><p class="note">この日の予定に、このジャンルはありません。左右にはらうとほかのジャンルへ。</p>';
       } else {
         if (ui.idx >= items.length) ui.idx = items.length - 1;
         const it = items[ui.idx];
         const all = p.days[ui.day].items, k = all.indexOf(it);
         const a = t.actual[C.itemKey(it)];
         const diff = a ? C.compare([it], t.actual, date)[0].diff : null;
-        h = '<div class="cardHead">' + C.GENRES[ui.genre][2] + " " + esc(C.GENRES[ui.genre][1]) + " <small>" + (ui.idx + 1) + " / " + items.length + "</small></div>" +
+        h = '<div class="cardHead">' + genreHead() + " <small>" + (ui.idx + 1) + " / " + items.length + "</small></div>" +
           '<div class="bigTime">' + esc(it.time || "--:--") + (it.end ? "<small> 〜 " + esc(it.end) + "</small>" : "") + "</div>" +
-          '<div class="bigTitle">' + C.kindIcon(it.kind) + " " + esc(it.title) + "</div>" +
+          '<div class="bigTitle">' + esc(C.kindIcon(it.kind, p)) + " " + esc(it.title) + "</div>" +
           (it.place ? '<div class="itSub">' + esc(it.place) + "</div>" : "") +
           (it.hours || it.price ? '<div class="itSub">' + (it.hours ? "🕘 " + esc(it.hours) + " " : "") + (it.price ? "💴 " + esc(it.price) : "") + "</div>" : "") +
           (it.note ? '<div class="itNote">' + esc(it.note) + "</div>" : "") +
@@ -418,6 +553,9 @@
     }
     const act = e.target.closest("[data-act]");
     if (!act) return;
+    if (act.dataset.act === "undatedOk") { ui.undatedOk = tripId; renderToday(); return; }
+    if (act.dataset.act === "makeBlog") { makeBlog(); return; }
+    if (act.dataset.act === "openLog") { ui.logTrip = tripId; show("log"); return; }
     const t = trip(), it = dayItems()[ui.idx];
     if (!t || !it) return;
     if (act.dataset.act === "unarrive") delete t.actual[C.itemKey(it)];
@@ -433,15 +571,16 @@
 
   // めくる: 上下で時間、左右でジャンル
   function move(dy, dx) {
-    if (!plan()) return;
+    if (!plan() || undatedHold()) return;
     if (dx) {
-      ui.genre = (ui.genre + dx + C.GENRES.length) % C.GENRES.length;
+      const n = genreList().length;
+      ui.genre = (ui.genre + dx + n) % n;
       resetIdx();
       renderToday();
     } else if (dy) {
       const n = dayItems().length;
       const g = genre();
-      if (g === "map" || g === "compare" || !n) return;
+      if (g === "map" || g === "compare" || g === "#blog" || !n) return;
       const k = ui.idx + dy;
       if (k < 0 || k >= n) return;
       ui.idx = k;
@@ -519,8 +658,25 @@
       if (u) { URL.revokeObjectURL(u); urlCache.delete(r.photoId); }
     }
   }
-  $("camBtn").addEventListener("click", () => { if (needPlan()) $("camInput").click(); });
-  $("fileBtn").addEventListener("click", () => { if (needPlan()) $("fileInput").click(); });
+  // 写真のボタンは 📷 の 1 つ（#78）。押すと「撮る」「読み込む」の窓を開き、選んだほうの input を開く。
+  // 撮る＝今の時刻と位置で残す、読み込む＝EXIF の時刻と位置で残す、の違いがあるので input は 2 つのまま。
+  function photoMenu(open) {
+    $("photoMenu").hidden = !open;
+    $("camBtn").setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  $("camBtn").addEventListener("click", () => {
+    if (!$("photoMenu").hidden) { photoMenu(false); return; }
+    if (needPlan()) photoMenu(true);
+  });
+  $("camPick").addEventListener("click", () => { photoMenu(false); $("camInput").click(); });
+  $("filePick").addEventListener("click", () => { photoMenu(false); $("fileInput").click(); });
+  // 窓の外を押す・Esc で閉じる
+  document.addEventListener("click", (e) => {
+    if ($("photoMenu").hidden) return;
+    if (e.target.closest && e.target.closest("#photoMenu, #camBtn")) return;
+    photoMenu(false);
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("photoMenu").hidden) { photoMenu(false); $("camBtn").focus(); } });
   function needPlan() {
     if (plan()) return true;
     $("sendErr").textContent = "🗓️ 先に「予定」で旅の予定を作ってください（メモと写真は予定の日に紐づけます）";
@@ -562,19 +718,28 @@
   });
 
   // ブログを作る: その日のメモと写真が前のブログより増えたときだけ
-  $("makeBlog").addEventListener("click", async () => {
+  // ボタンと知らせはブログのカードの中にある（#77）。知らせは覚えておき、ほかのカードへめくって戻っても出す
+  let blogNote = null;   // { trip, day, text }
+  async function makeBlog() {
     const t = trip(), p = plan();
     if (!t || !p || busy) return;
-    const msg = $("blogMsg");
-    const day = ui.day;
+    const day = ui.day, tid = t.id;
+    const onCard = () => ui.tab === "today" && tripId === tid && ui.day === day && genre() === "#blog";
+    const msg = {
+      set textContent(text) {
+        blogNote = { trip: tid, day, text };
+        const el = document.getElementById("blogMsg");
+        if (el && onCard()) el.textContent = text;
+      }
+    };
     const recs = dayRecords(day);
     const prev = blogs.filter((b) => b.tripId === t.id && b.day === day).sort((a, b) => b.at - a.at)[0] || null;
     const fresh = C.newRecords(recs, prev);
     if (!fresh.length) { msg.textContent = prev ? "メモと写真が前のブログから増えていないので、作りませんでした" : "この日のメモと写真がまだありません（下の欄で残せます）"; return; }
     if (!settings.apiKey) { msg.textContent = "🔑 先に ⚙️ 設定で API キーを入れてください"; return; }
     busy = true;
-    $("makeBlog").disabled = true;
     msg.textContent = "📝 写真を小さくしています…";
+    if (onCard()) renderCard();
     try {
       // 送る写真は新しく増えた分だけ（前の分は前のブログの中の印で残す）。長い辺 512px に小さくして送る
       const photos = {};
@@ -585,20 +750,20 @@
         photos[r.photoId] = String(await blobToDataUrl(small)).replace(/^data:[^,]*,/, "");
       }
       msg.textContent = "📝 AI がブログを書いています…";
-      const content = C.blogContent({ title: t.title, date: C.dayDate(p, day), dayLabel: p.days[day].label, items: p.days[day].items, actual: t.actual, prev, records: recs, fresh, photos });
+      const content = C.blogContent({ title: t.title, date: C.dayDate(p, day), dayLabel: p.days[day].label, items: p.days[day].items, plan: p, actual: t.actual, prev, records: recs, fresh, photos });
       const text = await callAi({ system: C.BLOG_SYSTEM, maxTokens: C.BLOG_MAX_TOKENS, messages: [{ role: "user", content }] });
       const r = C.parseBlogReply(text);
       const b = { id: C.newId(), tripId: t.id, day, date: C.dayDate(p, day), at: Date.now(), title: r.title, body: r.body, recordIds: recs.map((x) => x.id), model: settings.model };
       blogs.push(b);
       await put("blogs", b);
-      msg.textContent = "📖 ブログを作りました（「旅の記録」で見られます）";
+      msg.textContent = "📖 ブログを作りました（下の「旅の記録で読む」で見られます）";
     } catch (e) {
       msg.textContent = "作れませんでした: " + ((e && e.message) || e);
     } finally {
       busy = false;
-      $("makeBlog").disabled = false;
+      if (onCard()) renderCard();
     }
-  });
+  }
 
   // ---- 下の送る欄 ----
   $("sendBar").addEventListener("submit", async (e) => {
@@ -629,7 +794,7 @@
       $("sendBtn").disabled = false;
       $("sendBtn").textContent = "送る";
       renderPlan();
-      $("msg").placeholder = "💬 AI に直してほしいことを書く（例: 2 日目の昼を海鮮に）";
+      setHint();
     }
   });
   // 欄は書くにつれて高くなる（4 行まで）
@@ -677,7 +842,7 @@
       const older = blogs.filter((x) => x.tripId === t.id && x.day === b.day && x.id !== b.id).sort((x, y) => y.at - x.at);
       return '<article class="blog"><h3>' + esc(b.title) + '</h3><p class="note">' + esc(b.date || "") + "　" + esc(new Date(b.at).toLocaleString("ja-JP")) + "に作成</p>" + C.blogHtml(b.body, photo) +
         (older.length ? "<details><summary>前の版（" + older.length + "）</summary>" + older.map((o) => '<div class="older"><p class="note">' + esc(new Date(o.at).toLocaleString("ja-JP")) + "</p>" + C.blogHtml(o.body, photo) + "</div>").join("") + "</details>" : "") + "</article>";
-    }).join("") : '<p class="note">この旅のブログはまだありません。「今日」の「📝 この日のブログを作る」で作れます。</p>';
+    }).join("") : '<p class="note">この旅のブログはまだありません。「今日」の「✍️ ブログ」のカード（上の印を押すか、右へはらう）で作れます。</p>';
   }
 
   // ---- 設定 ----
@@ -688,11 +853,32 @@
     $("model").value = known ? settings.model : "__other";
     $("modelOther").hidden = known;
     if (!known) $("modelOther").value = settings.model;
+    $("webSearch").checked = C.searchOn(settings);
     const list = C.sortTrips(trips, "new");
     $("exportTrip").innerHTML = list.length ? list.map((t) => '<option value="' + esc(t.id) + '">' + esc(t.title) + "</option>").join("") : '<option value="">（旅がまだありません）</option>';
     $("spendNow").textContent = C.usd(spend.usd) + "（" + spend.calls + " 回。返事に付く使ったトークン数から、この端末で数えた概算）";
     $("verNow").textContent = C.shortVersion(C.APP_VERSION);
+    renderTrack();
   }
+  // 位置の自動の記録（#79）
+  $("trackOn").addEventListener("change", async () => {
+    settings.track = $("trackOn").checked;
+    await saveSettings();
+    trackTried = 0;
+    renderTrack();
+    trackTick();
+  });
+  $("trackMin").addEventListener("change", async () => {
+    settings.trackMin = C.trackMinutes({ trackMin: $("trackMin").value });
+    await saveSettings();
+    renderTrack();
+  });
+  $("trackClear").addEventListener("click", async () => {
+    if (!confirm("自動で記録した足あとを、この端末から全部消します。よいですか？（メモ・写真・「着いた」の位置は消しません）")) return;
+    for (const id of Object.keys(tracks)) await del("kv", "track:" + id).catch(() => {});
+    tracks = {};
+    renderTrack();
+  });
   async function saveSettings() { await put("kv", settings, "settings"); }
   $("saveKey").addEventListener("click", async () => {
     const v = $("apiKey").value.trim();
@@ -714,6 +900,10 @@
     $("modelOther").hidden = v !== "__other";
     if (v !== "__other") { settings.model = v; await saveSettings(); }
     else $("modelOther").focus();
+  });
+  $("webSearch").addEventListener("change", async () => {
+    settings.webSearch = $("webSearch").checked;
+    await saveSettings();
   });
   $("modelOther").addEventListener("change", async () => {
     const v = $("modelOther").value.trim();
@@ -814,18 +1004,26 @@
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});   // 写真を勝手に消されにくくする
     touchIcon();
     const s = await get("kv", "settings").catch(() => null);
-    if (s && typeof s === "object") settings = { apiKey: typeof s.apiKey === "string" ? s.apiKey : "", model: C.validModel(s.model) ? s.model : C.DEFAULT_MODEL };
+    if (s && typeof s === "object") settings = { apiKey: typeof s.apiKey === "string" ? s.apiKey : "", model: C.validModel(s.model) ? s.model : C.DEFAULT_MODEL, webSearch: C.searchOn(s), track: C.trackOn(s), trackMin: C.trackMinutes(s) };
     const sp = await get("kv", "spend").catch(() => null);
     if (sp && typeof sp === "object") spend = { usd: +sp.usd || 0, calls: +sp.calls || 0 };
     trips = (await all("trips").catch(() => [])) || [];
     for (const t of trips) { t.chat = t.chat || []; t.actual = t.actual || {}; }
     records = (await all("records").catch(() => [])) || [];
     blogs = (await all("blogs").catch(() => [])) || [];
+    for (const t of trips) {
+      const l = await get("kv", "track:" + t.id).catch(() => null);
+      if (Array.isArray(l) && l.length) tracks[t.id] = l;
+    }
     const cur = await get("kv", "current").catch(() => null);
     tripId = trips.some((t) => t.id === cur) ? cur : (C.sortTrips(trips, "new")[0] || {}).id || null;
     // 旅の日に開いたら「今日」から
     const p = plan();
     show(p && p.days.some((d, i) => C.dayDate(p, i) === C.localDate(Date.now())) ? "today" : "plan");
+    // 位置の自動の記録（#79）: 開いたとき・画面へ戻ったときにすぐ 1 回、あとは 30 秒ごとに「時間が来たか」を見る
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") trackTick(); });
+    setInterval(trackTick, 30000);
+    trackTick();
   }
   start().catch((err) => { document.body.textContent = "起動できませんでした: " + err; });
 })();
