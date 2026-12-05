@@ -178,10 +178,12 @@
   // ---- AI に送る ----
   // 返事は文。o.withSources のときは { text, sources }（ウェブで調べたときの出典。#68）
   async function callAi(o) {
-    let messages = o.messages.slice();
+    let base = o.messages.slice(), messages = base;
     let text = "", sources = [], done = [];   // done: 止まるまでに返ってきた中身（続きを頼むときに、そのまま付けて返す）
-    // 検索が長いと、サーバーが途中で止めて（pause_turn）続きを待つ。止まった返事をそのまま付けて 2 回まで続きを頼む
-    for (let round = 0; round < 3; round++) {
+    let cuts = 0, pauses = 0;
+    // 検索が長いと、サーバーが途中で止めて（pause_turn）続きを待つ。止まった返事をそのまま付けて 2 回まで続きを頼む。
+    // 返事が出力の上限で切れたら（max_tokens）、そこまでの文を付けて続きを頼み、つなぐ（C.MAX_CONTINUE 回まで。#94）
+    for (;;) {
       const r = C.buildRequest(settings, Object.assign({}, o, { messages }));
       let res;
       try {
@@ -199,13 +201,24 @@
         throw new Error("AI の返事がエラーでした（" + res.status + "）: " + ((v.error && v.error.message) || "（説明なし）") + hint);
       }
       const rep = C.readReply(v);
-      text += rep.text;
+      // 切れた続きの 1 つ目の返事は、囲みの書き出しや重なりを外してつなぐ。止まった返事（pause_turn）の続きは、そのまま足す
+      text = cuts && !done.length ? C.joinContinuation(text, rep.text) : text + rep.text;
       for (const s of rep.sources) if (!sources.some((x) => x.url === s.url) && sources.length < 8) sources.push(s);
-      if (rep.cut) throw new Error("AI の返事が長すぎて途中で切れました。日数を分けて頼むか、ほかのモデルで試してください");
+      if (rep.cut) {
+        // 文が 1 字も無いまま切れたら（調べものだけで上限に着いた）、付けて返す文が無いので続きは頼めない
+        if (!text.trim()) throw new Error("AI の返事が、文を書き始める前に長さの上限で切れました。" + (o.cutHint || ""));
+        if (cuts >= C.MAX_CONTINUE) throw new Error(C.CUT_MESSAGE + (o.cutHint || ""));
+        cuts++;
+        base = C.continueMessages(o.messages, text);
+        messages = base;
+        done = [];
+        if (o.onContinue) o.onContinue(cuts);
+        continue;
+      }
       if (!rep.paused) break;
+      if (++pauses > 2) throw new Error("AI が調べものの途中で止まりました。もう一度送ってください");
       done = done.concat(Array.isArray(v.content) ? v.content : []);
-      messages = o.messages.concat([{ role: "assistant", content: done }]);
-      if (round === 2) throw new Error("AI が調べものの途中で止まりました。もう一度送ってください");
+      messages = base.concat([{ role: "assistant", content: done }]);
     }
     if (!text.trim()) throw new Error("AI の返事に文がありませんでした");
     return o.withSources ? { text, sources } : text;
@@ -304,6 +317,7 @@
     const mine = pend && t && pend.tripId === t.id && pend.state !== "done" ? pend : null;
     const say = mine && mine.state === "wait"
       ? '<p class="aiSay aiNow" role="status">🤖 AI に頼んでいます… <b data-ai-sec aria-hidden="true">' + esc(C.waitText(Date.now() - mine.at)) + "</b>" +
+        (mine.more ? "<small>➕ 返事が長いので、続きを受け取っています（" + mine.more + "/" + C.MAX_CONTINUE + "）</small>" : "") +
         "<small>「" + esc(C.clip(mine.text, 60)) + "」　ほかのタブや札を見ていても続きます（たびすけを閉じると止まります）。</small></p>"
       : mine
         ? '<p class="aiSay aiFail" role="alert">⚠️ AI に頼めませんでした: ' + esc(mine.err) +
@@ -331,7 +345,7 @@
     $("chatBox").hidden = !t || (!t.chat.length && !mine);
     // 送った文は、返事が来る前からやりとりの最後に出す。待っている間は「考え中」、頼めなかったときはそのわけを続ける（#93）
     const now = !mine ? "" : '<p class="bubble me">' + esc(mine.text) + "</p>" + (mine.state === "wait"
-      ? '<p class="bubble ai wait">🤖 考え中… <span data-ai-sec aria-hidden="true">' + esc(C.waitText(Date.now() - mine.at)) + "</span></p>"
+      ? '<p class="bubble ai wait">🤖 考え中… <span data-ai-sec aria-hidden="true">' + esc(C.waitText(Date.now() - mine.at)) + "</span>" + (mine.more ? "（続き " + mine.more + "/" + C.MAX_CONTINUE + "）" : "") + "</p>"
       : '<p class="bubble ai fail">⚠️ 頼めませんでした: ' + esc(mine.err) + "</p>");
     $("chatLog").innerHTML = (t ? t.chat.map((c) => '<p class="bubble ' + (c.role === "user" ? "me" : "ai") + '">' + esc(c.text) + "</p>" + (c.role === "user" ? "" : sourcesHtml(c.sources))).join("") : "") + now;
   }
@@ -456,10 +470,13 @@
     }
     return t;
   }
-  async function sendPlan(t, text) {
+  async function sendPlan(t, text, job) {
     const search = C.searchOn(settings);
     const reply = await callAi({
       system: C.planSystem(search), maxTokens: C.PLAN_MAX_TOKENS, tools: search ? [C.WEB_SEARCH_TOOL] : [], withSources: true,
+      cutHint: C.PLAN_CUT_HINT,
+      // 返事が切れて続きを頼んでいる間は、待ちの知らせに「続き n/3」を添える（#94）
+      onContinue: (n) => { if (job && pend === job && job.state === "wait") { job.more = n; renderPlan(); } },
       messages: [{ role: "user", content: C.planUserMessage(t.plan, t.chat, text, C.localDate(Date.now())) }]
     });
     const r = C.parsePlanReply(reply.text);
@@ -852,7 +869,7 @@
       }
       msg.textContent = "📝 AI がブログを書いています…";
       const content = C.blogContent({ title: t.title, date: C.dayDate(p, day), dayLabel: p.days[day].label, items: p.days[day].items, plan: p, actual: t.actual, prev, records: recs, fresh, photos });
-      const text = await callAi({ system: C.BLOG_SYSTEM, maxTokens: C.BLOG_MAX_TOKENS, messages: [{ role: "user", content }] });
+      const text = await callAi({ system: C.BLOG_SYSTEM, maxTokens: C.BLOG_MAX_TOKENS, cutHint: C.BLOG_CUT_HINT, messages: [{ role: "user", content }] });
       const r = C.parseBlogReply(text);
       const b = { id: C.newId(), tripId: t.id, day, date: C.dayDate(p, day), at: Date.now(), title: r.title, body: r.body, recordIds: recs.map((x) => x.id), model: settings.model };
       blogs.push(b);
@@ -897,7 +914,7 @@
       syncAiTab();
       renderPlan();
       showChatEnd();
-      await sendPlan(t, text);
+      await sendPlan(t, text, job);
       job.state = "done";
       ui.planGenre = "all";
       ui.dayTrip = null;

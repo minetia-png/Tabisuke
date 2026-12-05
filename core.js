@@ -7,7 +7,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v13";
+  const APP_VERSION = "crypto_lab_travel-v14";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -90,6 +90,34 @@
     const blocks = Array.isArray(v.content) ? v.content : [];
     const text = blocks.map((b) => (b && b.type === "text" && typeof b.text === "string" ? b.text : "")).join("");
     return { text, cut: v.stop_reason === "max_tokens", paused: v.stop_reason === "pause_turn", sources: readSources(blocks) };
+  }
+
+  // 返事が出力の上限で切れたとき（#94）: 切れた文を assistant に置いて続きを頼み、つなぐ。作りはゲーム工房（#49）を元にした。
+  // 続きは MAX_CONTINUE 回まで（最初と合わせて 4 回）。続きの 1 回ごとに、送った文とそこまでの返事をもう一度送る分の費用がかかる。
+  const MAX_CONTINUE = 3;
+  const CONTINUE_PROMPT = "返事が出力の上限で途中で切れました。前置きや説明、囲みの書き出し（```json）を付けず、切れた文字のすぐ続きから書いてください。前に書いた所は繰り返さないでください。JSON の囲みの途中なら、書き終えたら ``` で閉じてください。";
+  // 続きを頼んでも書き終わらなかったときの文。後ろに、頼んだもの（予定・ブログ）ごとの一言を足す
+  const CUT_MESSAGE = "AI の返事が長すぎて、続きを " + MAX_CONTINUE + " 回頼んでも書き終わりませんでした。";
+  const PLAN_CUT_HINT = "予定は変えていません。日数の多い旅は、1 日の項目を少なめにするよう頼むか（例: 「各日の項目は 6 つまで。ごはんの候補は 1 つ」）、旅を前半と後半の 2 つに分けて作ってください";
+  const BLOG_CUT_HINT = "ブログは作っていません。ほかのモデルで試してください";
+  /** 切れた返事の続きを頼むときの messages。送った messages の後ろに、切れた文（assistant）と続きの頼み（user）を足す。 */
+  function continueMessages(messages, partial) {
+    return (Array.isArray(messages) ? messages : []).concat([
+      { role: "assistant", content: String(partial).replace(/\s+$/, "") },
+      { role: "user", content: CONTINUE_PROMPT }
+    ]);
+  }
+  /** 続きを前の文につなぐ。頼んでも付いてくる囲みの書き出しを外し、前の終わりと重なる所（20 字以上）は 1 つにする。 */
+  function joinContinuation(prev, more) {
+    prev = String(prev);
+    more = String(more).replace(/^\s*```json[^\n]*\n/, "");
+    // 送るときは終わりの空白を外しているので、重なりは外した形で探す。重ならなければ、外した空白はそのまま残す
+    const head = prev.replace(/\s+$/, "");
+    const max = Math.min(2000, head.length, more.length);
+    for (let k = max; k >= 20; k--) {
+      if (head.endsWith(more.slice(0, k))) return head + more.slice(k);
+    }
+    return prev + more;
   }
 
   /** http・https の住所だけを通す（ほかは ""）。 */
@@ -592,6 +620,7 @@
   const api = {
     APP_VERSION, parseSwVersion, shortVersion, SWIPE_MIN, swipeStep, stepId, waitText, clip,
     ENDPOINT, PLAN_MAX_TOKENS, BLOG_MAX_TOKENS, MAX_MESSAGE, DEFAULT_MODEL, MODELS, validModel, validKey, buildRequest, readReply, readJsonBlock,
+    MAX_CONTINUE, CONTINUE_PROMPT, CUT_MESSAGE, PLAN_CUT_HINT, BLOG_CUT_HINT, continueMessages, joinContinuation,
     SEARCH_MAX_USES, SEARCH_USD, WEB_SEARCH_TOOL, searchOn, safeUrl, readSources,
     TRACK_INTERVALS, TRACK_DEFAULT, TRACK_MAX, trackOn, trackMinutes, trackDue, addTrack, trackOfDay, trackTrip,
     KINDS, GENRES, RESERVED_IDS, normGenres, planKinds, planGenres, kindLabel, kindIcon, PLACEHOLDERS, PLAN_SYSTEM, PLAN_SEARCH_NOTE, PLAN_NOSEARCH_NOTE, planSystem, normPlan, planUserMessage, parsePlanReply,
