@@ -1011,9 +1011,35 @@
     img.src = "icon.svg";
   }
 
+  // ---- 新しい版を自分で見つける（#88。ゲーム工房と同じ形）----
+  // iPhone のホーム画面から開いた app は、裏から戻るだけでページを読み直さないので、新しい版を見に行くきっかけが無い。
+  // 開いたとき・表に戻ったときに自分の sw.js を見に行き（同じ住所だけ）、新しい Service Worker に入れ替わったら「更新」のボタンを出す。
+  // 書いている途中で勝手に開き直さないよう、開き直すのはボタンを押したときだけ。
+  function showUpdateBar() {
+    if (document.getElementById("updateBar")) return;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.id = "updateBar";
+    b.className = "updateBar";
+    b.textContent = "🆕 新しい版があります。押すと更新します";
+    b.addEventListener("click", () => location.reload());
+    document.body.appendChild(b);
+  }
+  function watchUpdate() {
+    if (!("serviceWorker" in navigator) || location.protocol === "file:") return;
+    const sw = navigator.serviceWorker;
+    let had = !!sw.controller;   // はじめて入れたときの入れ替わりでは知らせない
+    sw.addEventListener("controllerchange", () => { if (had) showUpdateBar(); had = true; });
+    sw.register("sw.js").then((reg) => {
+      const look = () => { if (document.visibilityState === "visible") reg.update().catch(() => {}); };
+      document.addEventListener("visibilitychange", look);
+      window.addEventListener("pageshow", look);
+    }).catch(() => {});
+  }
+
   // ---- はじめ ----
   async function start() {
-    if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js").catch(() => {});
+    watchUpdate();
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});   // 写真を勝手に消されにくくする
     touchIcon();
     const s = await get("kv", "settings").catch(() => null);
