@@ -67,7 +67,8 @@
   let records = [];        // 全部のメモと写真の記録（中身は小さい。写真の本体は photos）
   let blogs = [];          // 全部のブログ
   let tripId = null;       // 選んでいる旅
-  const ui = { tab: "plan", planGenre: "all", day: 0, genre: 0, idx: 0, logTrip: null, logQ: "", logSort: "new" };
+  // planCmp: 予定の札を比較の表で出すか（#98）。cmpSort: 表の並べ方（time 日時の順・price 安い順）
+  const ui = { tab: "plan", planGenre: "all", planCmp: false, cmpSort: "time", day: 0, genre: 0, idx: 0, logTrip: null, logQ: "", logSort: "new" };
   const trip = () => trips.find((t) => t.id === tripId) || null;
   const plan = () => (trip() && trip().plan) || null;
 
@@ -324,7 +325,7 @@
     return list.map((c) => '<button type="button" class="chip' + (c[0] === on ? " on" : "") + '" ' + attr + '="' + esc(c[0]) + '">' + esc(c[1]) + "</button>").join("");
   }
   function itemHtml(it, prev) {
-    const opts = it.options.length ? '<ul class="opts">' + it.options.map((o) => "<li><b>" + esc(o.name) + "</b>" + (o.note ? " " + esc(o.note) : "") + "</li>").join("") + "</ul>" : "";
+    const opts = it.options.length ? '<ul class="opts">' + it.options.map((o) => "<li><b>" + esc(o.name) + "</b>" + (o.price ? " 💴 " + esc(o.price) : "") + (o.note ? " " + esc(o.note) : "") + "</li>").join("") + "</ul>" : "";
     const links = '<a href="' + esc(C.mapUrl(it)) + '" target="_blank" rel="noopener noreferrer">📍 地図</a>' +
       (prev ? ' <a href="' + esc(C.routeUrl(prev, it)) + '" target="_blank" rel="noopener noreferrer">🚃 ここへの道</a>' : "");
     return '<li class="item k-' + esc(it.kind) + '"><div class="itTime">' + esc(it.time || "--:--") + (it.end ? "<small>〜" + esc(it.end) + "</small>" : "") + "</div>" +
@@ -336,6 +337,42 @@
   function dayHead(p, i) {
     const date = C.dayDate(p, i);
     return "<h3>" + esc(p.days[i].label) + (date ? ' <small>' + esc(date) + "</small>" : "") + "</h3>";
+  }
+  // 比較の表（#98）。スケジュール・マップ・名物とメモのほかの札（交通・宿・ごはん・おやつ・スポット・足したジャンル）の上に「⚖️ 比べる」を出し、
+  // 押すとそのジャンルの項目を 1 列ずつ横に並べる。左の見出しの列（日時・場所…）は止めておき、列は横に動かして見る。
+  // 表の上で始めた横の指の動きは、札の切り替えに数えない（表を横に動かすため。touchstart の .cmpWrap）
+  function cmpBar(on) {
+    if (!on) return '<div class="cmpBar"><button type="button" data-cmp="on" class="cmpBtn">⚖️ 比べる（表にする）</button></div>';
+    return '<div class="cmpBar"><button type="button" data-cmp="off">📋 リストに戻る</button>' +
+      '<span class="cmpSort" role="group" aria-label="並べ方">' +
+      '<button type="button" data-cmp-sort="time" class="small' + (ui.cmpSort !== "price" ? " on" : "") + '" aria-pressed="' + (ui.cmpSort !== "price") + '">🕘 日時の順</button>' +
+      '<button type="button" data-cmp-sort="price" class="small' + (ui.cmpSort === "price" ? " on" : "") + '" aria-pressed="' + (ui.cmpSort === "price") + '">💴 安い順</button></span></div>';
+  }
+  function compareHtml(p, kind) {
+    const r = C.compareCols(p, kind, ui.cmpSort);
+    const cols = r.cols;
+    if (!cols.length) return '<p class="note">このジャンルの予定はありません。</p>';
+    const best = new Set(r.cheapest);
+    const link = (href, s) => '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + s + "</a>";
+    // 行: [見出し, 列ごとの中身の HTML]。どの列にも中身の無い行は出さない（日時と名前はいつも出す）
+    const rows = [
+      ["🗓️ 日時", (c) => esc(c.dayLabel) + (c.date ? "<small>" + esc(c.date) + "</small>" : "") + "<b>" + esc(c.item.time || "--:--") + (c.item.end ? "〜" + esc(c.item.end) : "") + "</b>", true],
+      ["💴 値段", (c, k) => (c.item.price ? esc(c.item.price) : "") + (best.has(k) ? '<span class="cmpBest">💰 いちばん安い</span>' : "") +
+        (!c.item.price && c.yen !== null ? '<small>候補で ' + esc(C.yenText(c.yen)) + " から</small>" : "")],
+      ["📍 場所", (c) => (c.item.place ? esc(c.item.place) + "<br>" : "") + (c.item.place || c.item.lat !== null ? link(C.mapUrl(c.item), "地図") : "")],
+      ["🕘 営業時間", (c) => esc(c.item.hours)],
+      ["🍽️ 候補", (c) => c.item.options.length ? '<ul class="cmpOpts">' + c.item.options.map((o) => "<li><b>" + esc(o.name) + "</b>" + (o.price ? " <span class=\"cmpPrice\">" + esc(o.price) + "</span>" : "") + (o.note ? "<small>" + esc(o.note) + "</small>" : "") + "</li>").join("") + "</ul>" : ""],
+      ["📝 ひとこと", (c) => esc(c.item.note)]
+    ];
+    const head = "<tr><th scope=\"col\" class=\"cmpCorner\">" + esc(C.kindLabel(kind, p)) + "<small>" + cols.length + " 件</small></th>" +
+      cols.map((c, k) => '<th scope="col"' + (best.has(k) ? ' class="best"' : "") + ">" + esc(c.item.title) + "</th>").join("") + "</tr>";
+    const body = rows.map(([name, f, always]) => {
+      const cells = cols.map((c, k) => f(c, k));
+      if (!always && cells.every((x) => !x)) return "";
+      return '<tr><th scope="row">' + esc(name) + "</th>" + cells.map((x, k) => "<td" + (best.has(k) ? ' class="best"' : "") + ">" + (x || '<span class="cmpNone">—</span>') + "</td>").join("") + "</tr>";
+    }).join("");
+    return '<p class="note cmpHint">' + (cols.length > 2 ? "表を横に動かすと、ほかの列が見えます。" : "") + "値段は書いてある円の金額で比べています（変わることがあります）。</p>" +
+      '<div class="cmpWrap" tabindex="0" aria-label="' + esc(C.kindLabel(kind, p)) + 'の比較の表"><table class="cmp"><thead>' + head + "</thead><tbody>" + body + "</tbody></table></div>";
   }
   function renderPlan() {
     renderTripPick();
@@ -363,8 +400,11 @@
     } else if (ui.planGenre === "more") {
       h = "<h3>🍱 名物</h3>" + (p.specialties.length ? "<ul>" + p.specialties.map((s) => "<li><b>" + esc(s.name) + "</b> " + esc(s.note) + "</li>").join("") + "</ul>" : '<p class="note">（なし）</p>') +
         "<h3>📝 メモ</h3>" + (p.notes.length ? "<ul>" + p.notes.map((n) => "<li>" + esc(n) + "</li>").join("") + "</ul>" : '<p class="note">（なし）</p>');
+    } else if (ui.planCmp && ui.planGenre !== "all") {
+      h = cmpBar(true) + compareHtml(p, ui.planGenre);
     } else {
-      h = p.days.map((d, i) => {
+      if (ui.planGenre !== "all") h = cmpBar(false);
+      h += p.days.map((d, i) => {
         const items = d.items.map((it, k) => [it, d.items[k - 1]]).filter(([it]) => ui.planGenre === "all" || it.kind === ui.planGenre);
         return items.length ? dayHead(p, i) + '<ul class="items">' + items.map(([it, prev]) => itemHtml(it, prev)).join("") + "</ul>" : "";
       }).join("") || '<p class="note">このジャンルの予定はありません。</p>';
@@ -467,7 +507,7 @@
   let psw = null;
   $("main").addEventListener("touchstart", (e) => {
     const t = e.touches[0];
-    psw = ui.tab === "plan" && e.touches.length === 1 && !e.target.closest(".chips, #aiFloat") ? { x: t.clientX, y: t.clientY } : null;
+    psw = ui.tab === "plan" && e.touches.length === 1 && !e.target.closest(".chips, #aiFloat, .cmpWrap") ? { x: t.clientX, y: t.clientY } : null;
   }, { passive: true });
   $("main").addEventListener("touchend", (e) => {
     const t = e.changedTouches[0];
@@ -480,6 +520,14 @@
 
   // 予定を Markdown で書き出す（#96）。共有できる端末（iPhone など）は共有の画面を出し、メールなどに添付できる。できなければダウンロード。
   // 「コピー」はメールの本文に貼る用。送り先へは、この端末の共有・メールのアプリを通して利用者が送る（このページからは送らない）
+  // 比較の表の「⚖️ 比べる」「📋 リストに戻る」と並べ方（#98）。表のまま札を切り替えても表で出す
+  $("planBody").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-cmp], [data-cmp-sort]");
+    if (!b) return;
+    if (b.dataset.cmp) ui.planCmp = b.dataset.cmp === "on";
+    else ui.cmpSort = b.dataset.cmpSort === "price" ? "price" : "time";
+    renderPlan();
+  });
   $("planBody").addEventListener("click", async (e) => {
     const b = e.target.closest("[data-md]");
     const t = trip(), p = plan();

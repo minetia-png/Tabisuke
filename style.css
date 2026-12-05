@@ -240,6 +240,43 @@ main { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-
 .mdOut { margin-top: 20px; padding-top: 12px; border-top: 1px dashed #cfe3de; }
 .mdOut .note { margin: 6px 0 0; }
 
+/* 比較の表（#98）。列＝そのジャンルの項目、行＝日時・値段・場所…。左の見出しの列は止めておき、表だけを横に動かす
+   （中身の枠 main は横に動かさない。#97）。いちばん安い列は黄の地 */
+.cmpBar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 2px 0 8px; }
+.cmpBtn { background: #1d8a7a; border-color: #1d8a7a; color: #fff; font-weight: 700; }
+.cmpSort { display: flex; gap: 6px; margin-left: auto; }
+.cmpSort button.on { background: #e3f4f0; border-color: #1d8a7a; color: #14695d; font-weight: 700; }
+.cmpHint { margin: 0 0 6px; }
+.cmpWrap { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; border: 1px solid #d5e9e4; border-radius: 12px; background: #fff; box-shadow: var(--shadow); }
+.cmp { border-collapse: separate; border-spacing: 0; font-size: 13px; overflow-wrap: normal; word-break: normal; }
+.cmp th, .cmp td { padding: 8px 10px; vertical-align: top; text-align: left; border-bottom: 1px solid #e3efec; border-left: 1px solid #e3efec; min-width: 9.5em; max-width: 14em; overflow-wrap: anywhere; }
+.cmp tr:last-child th, .cmp tr:last-child td { border-bottom: none; }
+.cmp thead th { background: #e3f4f0; color: #14695d; font-size: 14px; }
+.cmp tbody th { font-weight: 700; color: #44605b; white-space: nowrap; }
+.cmp th[scope="row"], .cmpCorner { position: sticky; left: 0; z-index: 1; min-width: 6.5em; width: 6.5em; border-left: none; background: #f4fbf9; box-shadow: 2px 0 4px rgba(20, 105, 93, .08); }
+.cmpCorner { background: #d5ece6; }
+.cmp small { display: block; color: #5b6f6c; font-weight: 400; font-size: 12px; }
+.cmp td b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; color: #14695d; }
+.cmp .best { background: #fff6d6; }
+.cmp thead th.best { background: #ffe9a8; }
+.cmpBest { display: inline-block; margin-top: 4px; padding: 1px 6px; border-radius: 99px; background: #ffd166; color: #5a4300; font-size: 11px; font-weight: 700; }
+.cmpOpts { margin: 0; padding-left: 16px; }
+.cmpOpts li + li { margin-top: 4px; }
+.cmpPrice { color: #14695d; font-weight: 700; white-space: nowrap; }
+.cmpNone { color: #b9d6d0; }
+@media (prefers-color-scheme: dark) {
+  .cmpWrap { background: #17302c; border-color: #2a4a45; }
+  .cmp th, .cmp td { border-color: #2a4a45; }
+  .cmp thead th, .cmpSort button.on { background: #1f423c; color: #7fd6c6; }
+  .cmp th[scope="row"] { background: #132724; color: #9fbcb6; }
+  .cmpCorner { background: #1f423c; }
+  .cmp small { color: #9fbcb6; }
+  .cmp td b, .cmpPrice { color: #7fd6c6; }
+  .cmp .best { background: #3a3417; }
+  .cmp thead th.best { background: #4a4119; }
+  .cmpNone { color: #2a4a45; }
+}
+
 .verRow { margin-top: 18px; }
 .resetRow { margin-top: 28px; }
 

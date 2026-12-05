@@ -7,7 +7,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v16";
+  const APP_VERSION = "crypto_lab_travel-v18";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -228,11 +228,12 @@
     "JSON の形:",
     '{"title":"旅のタイトル","startDate":"YYYY-MM-DD か空","genres":[{"id":"onsen","name":"温泉","icon":"♨️"}],"days":[{"date":"YYYY-MM-DD か空","label":"1 日目 京都","items":[',
     '{"time":"HH:MM","end":"HH:MM か空","kind":"move|spot|meal|snack|hotel|other か genres の id","title":"名前","place":"地図で探せる場所の名前","lat":35.0,"lng":135.7,',
-    '"hours":"営業時間","price":"目安の値段","note":"ひとこと・名物・注意","options":[{"name":"候補","note":"ひとこと"}]}]}],',
+    '"hours":"営業時間","price":"目安の値段","note":"ひとこと・名物・注意","options":[{"name":"候補","price":"目安の値段（分かれば）","note":"ひとこと"}]}]}],',
     '"specialties":[{"name":"名物","note":"どこで食べられるか"}],"notes":["持ち物や予約などのメモ"]}',
     "決まり:",
     "- 利用者のメモ（タイトル・日数・行きたい所・ホテル・交通など）に無い所は、あなたが補う。朝・昼・晩のごはんは kind meal にし、候補を options に 2〜3 つ挙げる。おやつは kind snack。",
     "- 観光スポットには営業時間（hours）を、交通（kind move）には乗り物・乗る駅・降りる駅・かかる時間を note に書く。ホテルは kind hotel。",
+    "- 画面で同じジャンルの項目を表にして比べるので、値段（price）は「1,200 円」「1 泊 15,000 円」「無料」のように円の金額で書く（分かる範囲で。候補の price も同じ）。",
     "- 時刻は 24 時間の HH:MM。各日の items は時刻の順。lat・lng は分かる範囲のおおよそ（分からなければ省く）。",
     "- 営業時間・値段は変わることがあるので、確かでないものは note に「要確認」と書く。",
     "- genres は、決まった種類（交通・スポット・ごはん・おやつ・宿・そのほか）とは別に、まとめて見たほうがよい塊（例: 温泉めぐり・お土産・美術館・体験）があるときに足すジャンル。利用者に頼まれたとき、または同じ塊の項目が 3 つ以上あるときだけ足し、その項目の kind にその id を使う。id は英小文字で始まる英数字と _（20 字まで。move・spot・meal・snack・hotel・other・all・map・more・compare は使わない）、name は 6 字くらいまでの日本語、icon は絵文字 1 つ。8 つまで。要らなければ genres は空の配列。今の予定にある genres は、利用者が消してと書かない限り残す。",
@@ -278,7 +279,8 @@
           title: str(it.title, 120) || "（名前なし）", place: str(it.place, 160),
           lat: ok ? lat : null, lng: ok ? lng : null,
           hours: str(it.hours, 120), price: str(it.price, 80), note: str(it.note, 600),
-          options: (Array.isArray(it.options) ? it.options : []).slice(0, 6).map((o) => ({ name: str(o && o.name, 120), note: str(o && o.note, 300) })).filter((o) => o.name)
+          // 候補の値段（price）は #98 で足した。前の予定の候補には無い（"" になる）
+          options: (Array.isArray(it.options) ? it.options : []).slice(0, 6).map((o) => ({ name: str(o && o.name, 120), price: str(o && o.price, 80), note: str(o && o.note, 300) })).filter((o) => o.name)
         };
       });
       items.sort((a, b) => toMin(a.time) - toMin(b.time));
@@ -594,7 +596,7 @@
         for (const s of sub) out.push("    - " + s);
         if (it.options && it.options.length) {
           out.push("    - 候補:");
-          for (const c of it.options) out.push("        - **" + mdLine(c.name) + "**" + (c.note ? " " + mdLine(c.note) : ""));
+          for (const c of it.options) out.push("        - **" + mdLine(c.name) + "**" + (c.price ? " 💴 " + mdLine(c.price) : "") + (c.note ? " " + mdLine(c.note) : ""));
         }
       }
     });
@@ -613,6 +615,44 @@
   function planFileName(title) {
     return (String(title || "").replace(/[\\/:*?"<>|\s]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40) || "travel") + "_予定.md";
   }
+
+  // ---- 比較の表（#98）----
+  // 予定の札（交通・宿・ごはん・おやつ・スポット・予定で足したジャンル）で「⚖️ 比べる」を押すと、そのジャンルの項目を
+  // 1 つの列ずつ横に並べた表にする。行は 日時・場所・営業時間・値段・候補・ひとこと。値段は円の金額を読めたものだけで比べる。
+  /** 値段の文から、最初の円の金額（数）。「1,200 円」「¥3,000」「1.5 万円」「2 千円〜」「無料」。読めなければ null。 */
+  function priceYen(s) {
+    const t = String(s == null ? "" : s).replace(/[０-９．，]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/\s+/g, "");
+    if (!t) return null;
+    const m = /[¥￥]([\d,]+(?:\.\d+)?)|([\d,]+(?:\.\d+)?)(万|千)?円/.exec(t);
+    if (m) {
+      const n = parseFloat((m[1] || m[2]).replace(/,/g, ""));
+      if (isFinite(n)) return Math.round(n * (m[3] === "万" ? 10000 : m[3] === "千" ? 1000 : 1));
+    }
+    return /無料|タダ|0円/.test(t) ? 0 : null;
+  }
+  /** 比べる列。そのジャンルの項目を全部の日から集める。sort は "time"（日時の順。既定）か "price"（安い順。値段の分からない物は後ろ）。
+      返すのは { cols: [{ day, dayLabel, date, item, yen, optYen }], cheapest: いちばん安い列の番号の並び（2 つ以上が値段を持つときだけ） } */
+  function compareCols(plan, kind, sort) {
+    const cols = [];
+    const days = plan && Array.isArray(plan.days) ? plan.days : [];
+    days.forEach((d, i) => {
+      for (const it of d.items || []) {
+        if (it.kind !== kind) continue;
+        const own = priceYen(it.price);
+        const optYen = (it.options || []).map((o) => priceYen(o.price));
+        // 項目に値段が無く候補にあれば、候補のいちばん安い値段で比べる
+        const opt = optYen.filter((y) => y !== null);
+        cols.push({ day: i, dayLabel: d.label, date: dayDate(plan, i), item: it, yen: own !== null ? own : opt.length ? Math.min(...opt) : null, optYen });
+      }
+    });
+    if (sort === "price") cols.sort((a, b) => (a.yen === null) - (b.yen === null) || (a.yen || 0) - (b.yen || 0) || a.day - b.day || toMin(a.item.time) - toMin(b.item.time));
+    const priced = cols.filter((c) => c.yen !== null);
+    const min = priced.length >= 2 ? Math.min(...priced.map((c) => c.yen)) : null;
+    const cheapest = min === null || priced.every((c) => c.yen === min) ? [] : cols.map((c, k) => (c.yen === min ? k : -1)).filter((k) => k >= 0);
+    return { cols, cheapest };
+  }
+  /** 金額を「1,200 円」の形に。 */
+  function yenText(n) { return n === null || n === undefined || !isFinite(n) ? "" : n === 0 ? "無料" : Math.round(n).toLocaleString("en-US") + " 円"; }
 
   // ---- 旅の記録の並べ方と探し方 ----
   /** 旅の日付（並べる鍵）。予定の最初の日か、作った日。 */
@@ -716,7 +756,7 @@
     KINDS, GENRES, RESERVED_IDS, normGenres, planKinds, planGenres, kindLabel, kindIcon, PLACEHOLDERS, PLAN_SYSTEM, PLAN_SEARCH_NOTE, PLAN_NOSEARCH_NOTE, planSystem, normPlan, planUserMessage, parsePlanReply,
     dayDate, hasDates, addDays, localDate, localTime, pickDay, toMin, nowIndex, itemKey, compare, diffLabel,
     project, mapUrl, routeUrl, readExif,
-    BLOG_SYSTEM, newRecords, blogContent, parseBlogReply, esc, blogHtml, exportHtml, mdLine, planMarkdown, planFileName,
+    BLOG_SYSTEM, newRecords, blogContent, parseBlogReply, esc, blogHtml, exportHtml, mdLine, planMarkdown, planFileName, priceYen, compareCols, yenText,
     tripDate, sortTrips, searchTrips, tripText, PRICES, costOf, usd, newId
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
