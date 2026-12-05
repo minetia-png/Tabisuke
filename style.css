@@ -216,3 +216,49 @@ label.row { flex-wrap: nowrap; align-items: flex-start; cursor: pointer; }
   .lgPlan { color: #5fd3bf; }
   .lgTrack { color: #b197fc; }
 }
+
+/* ───── PC とスマホのレイアウト（Issue #84）─────
+   スマホ（縦）: 上の決まりのまま（1 列・タブは下）。HTML は同じで、幅で切り替える。
+   PC（幅 900px 以上）と横向きのスマホ（高さ 520px 以下）: タブを左の縦の帯にして、中身の縦を広く使う。
+   PC（幅 900px 以上）: さらに、予定を 2 列（左＝札と予定、右＝AI とのやりとり。動かしても右は残る）、
+   旅の記録の一覧をカードの並びにする。今日・設定・ブログの本文は、読みやすい幅（760px）のまま真ん中に置く。 */
+@media (min-width: 900px), (orientation: landscape) and (max-height: 520px) {
+  body { display: grid; grid-template-columns: 84px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
+  .tabs { grid-column: 1; grid-row: 1 / -1; flex-direction: column; overflow-y: auto; box-shadow: 2px 0 10px rgba(0, 0, 0, .1);
+          padding: 8px 0 env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .tabs button { flex: none; min-height: 68px; padding: 8px 2px; }
+  .tabs button.on { border-radius: 14px 0 0 14px; }
+  .tabs .tabName { font-size: 12px; }
+  .top { grid-column: 2; grid-row: 1; }
+  main { grid-column: 2; grid-row: 2; min-height: 0; padding-right: env(safe-area-inset-right); }
+  .sendBar { grid-column: 2; grid-row: 3; padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  .tabs { padding-top: 0; }
+  .tabs button { min-height: 52px; padding: 4px 2px; }   /* 4 つが縦に入るように */
+  .tabs .tabName { font-size: 10px; }
+}
+@media (min-width: 900px) {
+  .view { padding: 16px 32px 32px; }
+  /* 上の帯の旅を選ぶ欄は、横いっぱいに伸ばさない */
+  .top { justify-content: center; padding: 10px 32px; }
+  .top select { flex: 0 1 640px; }
+  /* 予定: 左＝札と予定、右＝AI とのやりとり（やりとりが無い間は右の列は幅 0） */
+  #planView { max-width: 1120px; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 28px; align-items: start; }
+  #planChips { grid-column: 1 / -1; }
+  #planBody { grid-column: 1; min-width: 0; }
+  #planBody .mapSvg { max-width: 620px; }
+  #chatBox { grid-column: 2; align-self: start; width: 360px; margin-top: 0; position: sticky; top: 8px; max-height: calc(100vh - 190px); overflow-y: auto;
+             background: #fff; border: 1px solid #d5e9e4; border-radius: 14px; padding: 2px 14px 10px; box-shadow: var(--shadow); }
+  .bubble { max-width: 100%; }
+  /* 旅の記録: 一覧はカードの並び。開いた旅のブログは読みやすい幅 */
+  #logView { max-width: 1120px; }
+  #logList > .row { max-width: 760px; }
+  .tripList { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+  .tripList li.note { grid-column: 1 / -1; }
+  .tripList button { margin-bottom: 0; height: 100%; }
+  #logDetail { max-width: 760px; margin: 0 auto; }
+}
+@media (min-width: 900px) and (prefers-color-scheme: dark) {
+  #chatBox { background: #17302c; border-color: #2a4a45; }
+}

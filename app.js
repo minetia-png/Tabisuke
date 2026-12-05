@@ -37,8 +37,9 @@
       const t = d.transaction(store, mode);
       const r = fn(t.objectStore(store));
       t.oncomplete = () => resolve(r && "result" in r ? r.result : undefined);
-      t.onerror = () => reject(t.error);
-      t.onabort = () => reject(t.error);
+      // 1 つの書き込みが失敗したときは t.error がまだ null のことがある。null で断ると、知らせが「null」になる（#82）
+      t.onerror = (ev) => reject(t.error || (ev && ev.target && ev.target.error) || new Error("この端末に書き込めませんでした（IndexedDB）"));
+      t.onabort = () => reject(t.error || new Error("この端末への書き込みが取り消されました（IndexedDB）"));
     });
   }
   const keyOf = (store, v, k) => (store === "kv" ? k : v.id);
@@ -191,7 +192,7 @@
       const v = await res.json().catch(() => ({}));
       if (res.ok && v.usage) {
         spend = { usd: spend.usd + C.costOf(r.body.model, v.usage), calls: spend.calls + 1 };
-        await put("kv", spend, "spend");
+        await put("kv", spend, "spend").catch(() => {});   // 使った額を残せなくても、届いた返事は捨てない（#82）
       }
       if (!res.ok) {
         const hint = r.body.tools ? "（ウェブで調べるのに対応していないモデルか、組織の設定で検索が止められているときは、⚙️ 設定の「ウェブで調べる」を切ると送れます）" : "";
@@ -315,6 +316,12 @@
     $("chatBox").hidden = !t || !t.chat.length;
     $("chatLog").innerHTML = t ? t.chat.map((c) => '<p class="bubble ' + (c.role === "user" ? "me" : "ai") + '">' + esc(c.text) + "</p>" + (c.role === "user" ? "" : sourcesHtml(c.sources))).join("") : "";
   }
+  // PC の幅（style.css の 900px 以上と同じ）では、予定の右の列に「AI とのやりとり」を開いて出す（#84）。
+  // 幅が変わって PC の幅になったときだけ開く（人が閉じたら、そのまま）。スマホの幅では前と同じく閉じたまま。
+  const wideMq = window.matchMedia ? window.matchMedia("(min-width: 900px)") : null;
+  const openChatIfWide = () => { if (wideMq && wideMq.matches) $("chatBox").open = true; };
+  if (wideMq && wideMq.addEventListener) wideMq.addEventListener("change", openChatIfWide);
+  openChatIfWide();
   // AI がウェブで調べたときの出典（#68）。押すと別のタブで開く（このページからは通信しない）
   function sourcesHtml(list) {
     const ok = (Array.isArray(list) ? list : []).map((s) => ({ url: C.safeUrl(s && s.url), title: s && s.title })).filter((s) => s.url);
@@ -621,6 +628,8 @@
   async function addPhotos(files, camera) {
     const p = plan();
     let n = 0;
+    // 紐づける旅・日・カードは、撮った・選んだときのものを覚える（位置や縮小を待つ間にカードをめくると、めくった先に付いていた。#82）
+    const tid = tripId, day0 = ui.day, key0 = screenKey();
     const pos = camera ? await getPos() : null;
     for (const f of files) {
       const ex = C.readExif(await f.slice(0, 256 * 1024).arrayBuffer());
@@ -628,7 +637,7 @@
       const ph = { id: C.newId(), blob: small, at: Date.now() };
       await put("photos", ph);
       const at = camera ? Date.now() : (ex.at || f.lastModified || Date.now());
-      let day = ui.day, item = screenKey();
+      let day = day0, item = key0;
       if (!camera && p) {
         const date = C.localDate(at);
         const i = p.days.findIndex((d, k) => C.dayDate(p, k) === date);
@@ -640,7 +649,7 @@
         }
       }
       const where = camera ? pos : (ex.lat !== undefined ? { lat: ex.lat, lng: ex.lng } : null);
-      const r = { id: C.newId(), tripId, day, item, at, text: "", photoId: ph.id, lat: where ? where.lat : null, lng: where ? where.lng : null };
+      const r = { id: C.newId(), tripId: tid, day, item, at, text: "", photoId: ph.id, lat: where ? where.lat : null, lng: where ? where.lng : null };
       records.push(r);
       await put("records", r);
       n++;
@@ -768,17 +777,19 @@
   // ---- 下の送る欄 ----
   $("sendBar").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (busy) return;
     const text = $("msg").value.trim();
     $("sendErr").textContent = "";
     if (!text) { $("msg").focus(); return; }
+    // メモは AI を使わないので、AI の返事を待つ間（ブログを作っている間など）も残せる（前は、何も言わずに捨てていた。#82）
     if (ui.tab === "today") {
       if (!needPlan()) return;
-      await addMemo(text);
+      try { await addMemo(text); }
+      catch (err) { $("sendErr").textContent = "メモをこの端末に残せませんでした（開いている間だけ覚えています）: " + ((err && err.message) || err); }
       $("msg").value = "";
       renderCard();
       return;
     }
+    if (busy) { $("sendErr").textContent = "AI の返事を待っています。終わってから送ってください"; return; }
     busy = true;
     $("sendBtn").disabled = true;
     $("sendBtn").textContent = "考え中…";
@@ -792,8 +803,10 @@
     } finally {
       busy = false;
       $("sendBtn").disabled = false;
-      $("sendBtn").textContent = "送る";
+      // 待つ間に「今日」へ移っていたら、ボタンの字とカードを今の画面に合わせる（前は「送る」に戻り、カードは前の予定のままだった。#82）
+      $("sendBtn").textContent = ui.tab === "today" ? "残す" : "送る";
       renderPlan();
+      if (ui.tab === "today") { pickToday(); renderToday(); }
       setHint();
     }
   });
