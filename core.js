@@ -7,7 +7,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v14";
+  const APP_VERSION = "crypto_lab_travel-v15";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -297,7 +297,8 @@
 
   /** 予定を作る・直すときに送る文。今日の日付（あれば。「来週」などを日付にするため。#70）、今の予定（無ければ「まだ無い」）と、最近のやりとりと、今のメッセージ。 */
   function planUserMessage(plan, chat, message, today) {
-    const recent = (chat || []).slice(-6).map((c) => (c.role === "user" ? "利用者: " : "あなた: ") + String(c.text).slice(0, 600)).join("\n");
+    // ほかの予定のやりとりは送らない（#95）
+    const recent = currentChat(chat).slice(-6).map((c) => (c.role === "user" ? "利用者: " : "あなた: ") + String(c.text).slice(0, 600)).join("\n");
     return [
       today ? "## 今日の日付\n" + today + "（「来週」などを日付にするときだけ使う。旅の日付ではない）" : "",
       "## 今の予定",
@@ -616,9 +617,40 @@
     const a = Array.from(String(text == null ? "" : text).replace(/\s+/g, " ").trim());
     return a.length > n ? a.slice(0, n).join("") + "…" : a.join("");
   }
+  /** 待っている間の目安の棒の長さ（%。#95）。返事の進み具合は分からない（最後にまとめて来る）ので、かかった秒からの目安。
+      3% から始まり、tau 秒で約 61%、95% より先へは進まない（ゲーム工房の作っている間のカードと同じ形）。 */
+  function waitPct(ms, tau) {
+    const s = Math.max(0, (Number(ms) || 0) / 1000), t = Number(tau) > 0 ? Number(tau) : 60;
+    return Math.round((3 + 92 * (1 - Math.exp(-s / t))) * 10) / 10;
+  }
+  // ほかのアプリへ切り替えると、スマホは裏に回ったページの通信を切ることがある（iPhone では「Load failed」）。
+  // 画面が隠れた間に切れた通信だけ、戻ってきてから同じ頼みを送り直す（MAX_RESEND 回まで。#95。ゲーム工房の #74 を元にした 2026-12-05）。
+  const MAX_RESEND = 2;
+  function shouldResend(wasHidden, tries) { return !!wasHidden && tries < MAX_RESEND; }
+  const LOST_MESSAGE = "ほかのアプリへ切り替えている間に、AI との通信が切れました（送り直しても " + MAX_RESEND +
+    " 回切れました）。たびすけを開いたままにして、もう一度送ってください";
+
+  /** やりとりを予定ごとにまとめる（#95）。各行の plan（その返事で決まった予定の名前）が続く間を 1 つの塊にする。
+      plan の無い行（#95 より前のやりとり）は、名前 "" の塊になる。返すのは [{ title, items }]（古い順）。 */
+  function chatGroups(chat) {
+    const out = [];
+    for (const c of Array.isArray(chat) ? chat : []) {
+      const title = c && typeof c.plan === "string" ? c.plan : "";
+      const last = out[out.length - 1];
+      if (last && last.title === title) last.items.push(c);
+      else out.push({ title, items: [c] });
+    }
+    return out;
+  }
+  /** 今の予定のやりとり（いちばん新しい塊）。AI へ送る「最近のやりとり」にはこれだけを使い、ほかの予定の話を混ぜない（#95）。 */
+  function currentChat(chat) {
+    const g = chatGroups(chat);
+    return g.length ? g[g.length - 1].items : [];
+  }
 
   const api = {
-    APP_VERSION, parseSwVersion, shortVersion, SWIPE_MIN, swipeStep, stepId, waitText, clip,
+    APP_VERSION, parseSwVersion, shortVersion, SWIPE_MIN, swipeStep, stepId, waitText, clip, waitPct,
+    MAX_RESEND, shouldResend, LOST_MESSAGE, chatGroups, currentChat,
     ENDPOINT, PLAN_MAX_TOKENS, BLOG_MAX_TOKENS, MAX_MESSAGE, DEFAULT_MODEL, MODELS, validModel, validKey, buildRequest, readReply, readJsonBlock,
     MAX_CONTINUE, CONTINUE_PROMPT, CUT_MESSAGE, PLAN_CUT_HINT, BLOG_CUT_HINT, continueMessages, joinContinuation,
     SEARCH_MAX_USES, SEARCH_USD, WEB_SEARCH_TOOL, searchOn, safeUrl, readSources,

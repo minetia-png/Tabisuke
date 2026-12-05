@@ -68,6 +68,77 @@ main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
   .aiSay.aiNow { border-color: #5fd3bf; }
   .aiSay.aiFail, .bubble.ai.fail { border-color: #7a3a34; color: #ff8f85; }
 }
+/* AI に頼んでいる間のカード（#95。ゲーム工房の作っている間のカードを元にした 2026-12-05）:
+   動く絵・何を頼んだか・段（送った → 作っている → できた）・秒・目安の棒。棒の縞と絵が動き続けるので、止まって見えない */
+.aiCard { margin: 0 0 12px; padding: 14px 12px; border: 2px solid #1d8a7a; border-radius: 16px; background: #fff; text-align: center; box-shadow: var(--shadow); animation: acPop .3s ease-out both; }
+.acScene { position: relative; height: 70px; font-size: 46px; line-height: 70px; }
+.acBot { display: inline-block; animation: acBreathe 1.4s ease-in-out infinite; }
+.acPen { display: inline-block; font-size: 30px; margin-left: 4px; transform-origin: 20% 80%; animation: acWrite .7s ease-in-out infinite; }
+.acSpark { position: absolute; font-size: 16px; opacity: 0; animation: acTwinkle 1.8s ease-in-out infinite; }
+.acSpark.s1 { left: 24%; top: 6px; } .acSpark.s2 { right: 22%; top: 2px; animation-delay: .6s; } .acSpark.s3 { right: 30%; bottom: 4px; animation-delay: 1.2s; }
+.acWhat { margin: 2px 0 0; font-size: 13px; color: #44605b; overflow-wrap: anywhere; }
+.acTitle { margin: 2px 0 8px; font-size: 18px; font-weight: 800; color: #14695d; }
+.acTitle::after { content: ""; display: inline-block; width: 1.2em; text-align: left; animation: acDots 1.2s steps(4) infinite; }
+.acSteps { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; padding: 0; list-style: none; font-size: 13px; }
+.acSteps li { padding: 4px 8px; border-radius: 999px; background: #e3efec; color: #5b6f6c; }
+.acSteps li.on { background: #1d8a7a; color: #fff; font-weight: 700; animation: acBreathe 1.4s ease-in-out infinite; }
+.acSteps li.ok { background: #2f9e5a; color: #fff; }
+.acBar { height: 12px; border-radius: 6px; background: #e3efec; overflow: hidden; }
+.acBar span, .afBar span { display: block; height: 100%; width: 3%; border-radius: 6px; transition: width 1s linear;
+  background: repeating-linear-gradient(45deg, #1d8a7a 0 10px, #5fc2b0 10px 20px); background-size: 28px 28px; animation: acStripes .8s linear infinite; }
+.acTime { margin: 8px 0 0; font-size: 14px; }
+.acTime b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.acHint { color: #5b6f6c; font-size: 12px; margin-left: 4px; }
+.acExtra { margin: 6px 0 0; font-size: 13px; color: #14695d; font-weight: 700; }
+.acNote { margin: 6px 0 0; }
+.aiCard.done { border-color: #2f9e5a; background: #eef8ef; }
+.aiCard.done .acTitle::after { content: none; }
+.aiCard.done .acBot, .aiCard.done .acPen, .aiCard.done .acSteps li { animation: none; }
+.aiCard.done .acScene { animation: acBump .5s ease-out; }
+.aiCard.done .acBar span { background: #2f9e5a; animation: none; }
+/* 予定のほかのタブのいちばん上の帯（#95）。押すと予定へ */
+.aiFloat { position: sticky; top: 0; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; width: 100%; max-width: 760px; margin: 0 auto; padding: 8px 12px 6px;
+  border: 0; border-bottom: 2px solid #1d8a7a; border-radius: 0 0 12px 12px; background: #e6f6f2; color: #14695d; font-size: 14px; text-align: left; box-shadow: var(--shadow); }
+.aiFloat .afIcon { font-size: 20px; animation: acBreathe 1.4s ease-in-out infinite; }
+.aiFloat .afText { flex: 1; min-width: 0; }
+.aiFloat .afText b { font-variant-numeric: tabular-nums; }
+.aiFloat .afGo { font-weight: 700; }
+.aiFloat .afBar { flex-basis: 100%; height: 6px; border-radius: 3px; background: #cfe9e3; overflow: hidden; }
+.aiFloat.done { background: #eef8ef; border-bottom-color: #2f9e5a; }
+.aiFloat.fail { background: #fdecea; border-bottom-color: #c0392b; color: #c0392b; }
+.aiFloat.done .afIcon, .aiFloat.fail .afIcon { animation: none; }
+@keyframes acPop { from { transform: scale(.9); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes acBreathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.08); } }
+@keyframes acWrite { 0%, 100% { transform: rotate(-18deg) translateX(-2px); } 50% { transform: rotate(14deg) translateX(3px); } }
+@keyframes acTwinkle { 0%, 100% { opacity: 0; transform: scale(.5); } 50% { opacity: 1; transform: scale(1.2); } }
+@keyframes acStripes { from { background-position: 0 0; } to { background-position: 28px 0; } }
+@keyframes acDots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+@keyframes acBump { 0% { transform: scale(.6); } 60% { transform: scale(1.2); } 100% { transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) {
+  .aiCard, .aiCard *, .acTitle::after, .aiFloat * { animation-duration: .01s !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; }
+}
+@media (prefers-color-scheme: dark) {
+  .aiCard { background: #17302c; border-color: #5fd3bf; }
+  .acWhat, .acHint { color: #9fbcb6; }
+  .acTitle, .acExtra { color: #7fd6c6; }
+  .acSteps li, .acBar { background: #1f423c; color: #9fbcb6; }
+  .aiCard.done { background: #16352a; border-color: #4fbf7a; }
+  .aiFloat { background: #17302c; color: #7fd6c6; border-bottom-color: #5fd3bf; }
+  .aiFloat .afBar { background: #1f423c; }
+  .aiFloat.done { background: #16352a; }
+  .aiFloat.fail { background: #3a1f1c; color: #ff8f85; }
+}
+/* やりとりを予定ごとにまとめる（#95）: 前の予定の塊は閉じた欄、今の予定の塊には見出し */
+.chatOld { margin: 4px 0; border: 1px dashed #cfe3de; border-radius: 10px; padding: 0 10px; }
+.chatOld summary { min-height: 40px; display: flex; align-items: center; cursor: pointer; color: #5b6f6c; font-size: 13px; }
+.chatOld[open] { padding-bottom: 6px; }
+.chatHead { margin: 10px 0 2px; font-size: 13px; font-weight: 700; color: #14695d; }
+@media (prefers-color-scheme: dark) {
+  .chatOld { border-color: #2a4a45; }
+  .chatOld summary { color: #9fbcb6; }
+  .chatHead { color: #7fd6c6; }
+}
+
 /* AI がウェブで調べたページ（#68） */
 .sources { font-size: 13px; margin: 4px 0 8px; }
 .sources summary { min-height: 32px; display: flex; align-items: center; cursor: pointer; color: #14695d; }

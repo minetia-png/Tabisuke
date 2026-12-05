@@ -183,15 +183,36 @@
     let cuts = 0, pauses = 0;
     // 検索が長いと、サーバーが途中で止めて（pause_turn）続きを待つ。止まった返事をそのまま付けて 2 回まで続きを頼む。
     // 返事が出力の上限で切れたら（max_tokens）、そこまでの文を付けて続きを頼み、つなぐ（C.MAX_CONTINUE 回まで。#94）
+    let resends = 0;   // 画面が隠れた間に通信が切れて、送り直した回数（#95）
     for (;;) {
       const r = C.buildRequest(settings, Object.assign({}, o, { messages }));
-      let res;
+      // ほかのアプリへ切り替えている間に通信が切れたら、戻ってきてから同じ頼みを送り直す（#95。ゲーム工房の #74 を元にした 2026-12-05）
+      let hid = document.hidden;
+      const onHide = () => { if (document.hidden) hid = true; };
+      document.addEventListener("visibilitychange", onHide);
+      let res, v, lost = null;
       try {
         res = await fetch(r.url, { method: "POST", headers: r.headers, body: JSON.stringify(r.body), credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" });
+        try { v = await res.json(); } catch (e) {
+          if (res.ok && hid) lost = e;   // 返事を読んでいる途中で切れた
+          else v = {};
+        }
       } catch (e) {
-        throw new Error("AI に届きませんでした。ネットにつながっていないか、このページを配ったサイトの決まり（CSP）が Anthropic への通信を許していません: " + e.message);
+        lost = e;
+      } finally {
+        document.removeEventListener("visibilitychange", onHide);
       }
-      const v = await res.json().catch(() => ({}));
+      if (lost) {
+        if (C.shouldResend(hid, resends)) {
+          resends++;
+          if (o.onResend) o.onResend(resends);
+          await untilVisible();
+          await new Promise((ok) => setTimeout(ok, 1000));   // 戻ってすぐは、通信がまだ使えないことがある
+          continue;
+        }
+        if (hid) throw new Error(C.LOST_MESSAGE);
+        throw new Error("AI に届きませんでした。ネットにつながっていないか、このページを配ったサイトの決まり（CSP）が Anthropic への通信を許していません: " + lost.message);
+      }
       if (res.ok && v.usage) {
         spend = { usd: spend.usd + C.costOf(r.body.model, v.usage), calls: spend.calls + 1 };
         await put("kv", spend, "spend").catch(() => {});   // 使った額を残せなくても、届いた返事は捨てない（#82）
@@ -217,11 +238,20 @@
       }
       if (!rep.paused) break;
       if (++pauses > 2) throw new Error("AI が調べものの途中で止まりました。もう一度送ってください");
+      if (o.onPause) o.onPause(pauses);   // 調べものが長くて続きを頼んでいる（待ちのカードに出す。#95）
       done = done.concat(Array.isArray(v.content) ? v.content : []);
       messages = base.concat([{ role: "assistant", content: done }]);
     }
     if (!text.trim()) throw new Error("AI の返事に文がありませんでした");
     return o.withSources ? { text, sources } : text;
+  }
+  // 画面が見えるようになるまで待つ（見えていればすぐ）
+  function untilVisible() {
+    return new Promise((ok) => {
+      if (!document.hidden) { ok(); return; }
+      const f = () => { if (!document.hidden) { document.removeEventListener("visibilitychange", f); ok(); } };
+      document.addEventListener("visibilitychange", f);
+    });
   }
 
   // ---- タブ ----
@@ -255,6 +285,7 @@
     document.getElementById("main").scrollTop = 0;
   }
   for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => show(b.dataset.tab));
+  $("aiFloat").addEventListener("click", () => show("plan"));
   // 送る欄のヒント（短い文。#69）。読み上げには長い説明を渡す
   function setHint() {
     const k = ui.tab === "today" ? "memo" : plan() ? "plan" : "newPlan";
@@ -314,11 +345,10 @@
     $("planChips").innerHTML = p ? chipsHtml(planChips(p), ui.planGenre, "data-g") : "";
     const last = t && t.chat.length ? t.chat[t.chat.length - 1] : null;
     // AI に頼んでいる間・頼めなかったときは、どの札でもいちばん上に知らせを出す（#93）。秒は読み上げない（1 秒ごとに変わるため）
-    const mine = pend && t && pend.tripId === t.id && pend.state !== "done" ? pend : null;
-    const say = mine && mine.state === "wait"
-      ? '<p class="aiSay aiNow" role="status">🤖 AI に頼んでいます… <b data-ai-sec aria-hidden="true">' + esc(C.waitText(Date.now() - mine.at)) + "</b>" +
-        (mine.more ? "<small>➕ 返事が長いので、続きを受け取っています（" + mine.more + "/" + C.MAX_CONTINUE + "）</small>" : "") +
-        "<small>「" + esc(C.clip(mine.text, 60)) + "」　ほかのタブや札を見ていても続きます（たびすけを閉じると止まります）。</small></p>"
+    // 待っている間と、できた直後（予定を見ていたとき、少しの間）は、ゲーム工房と同じ形の大きなカードを出す（#95）
+    const mine = pend && t && pend.tripId === t.id && (pend.state !== "done" || pend.showDone) ? pend : null;
+    const say = mine && mine.state !== "fail"
+      ? aiCardHtml(mine)
       : mine
         ? '<p class="aiSay aiFail" role="alert">⚠️ AI に頼めませんでした: ' + esc(mine.err) +
           "<small>" + (mine.restored ? "送った文は下の欄に戻しました。もう一度送れます。" : "送った文は、下の「💬 AI とのやりとり」に残っています。") + "</small></p>"
@@ -340,14 +370,45 @@
       }).join("") || '<p class="note">このジャンルの予定はありません。</p>';
     }
     if (p && !C.hasDates(p)) h = '<p class="aiSay">🗓️ 旅の日付がまだ決まっていません。下の欄で AI に伝えてください（例: 「12/20 から」）。日付が入ると、その日に「今日」に出ます。</p>' + h;
-    if (p) h += '<p class="note">左右にはらうと、スケジュール・スポット・宿などの札を切り替えられます。</p><p class="note">下の欄から AI に直してもらえます（例: 「2 日目の昼を海鮮に」「温泉をまとめたジャンルを足して」）。</p>';
+    if (p) h += '<p class="note">左右にはらうと、スケジュール・スポット・宿などの札を切り替えられます。</p><p class="note">下の欄から AI に直してもらえます（例: 「2 日目の昼を海鮮に」「温泉をまとめたジャンルを足して」）。別の旅は、上の ＋ で新しい旅を作ってから頼むと、予定とやりとりが旅ごとに分かれます。</p>';
     $("planBody").innerHTML = say + h;
     $("chatBox").hidden = !t || (!t.chat.length && !mine);
     // 送った文は、返事が来る前からやりとりの最後に出す。待っている間は「考え中」、頼めなかったときはそのわけを続ける（#93）
-    const now = !mine ? "" : '<p class="bubble me">' + esc(mine.text) + "</p>" + (mine.state === "wait"
+    const now = !mine || mine.state === "done" ? "" : '<p class="bubble me">' + esc(mine.text) + "</p>" + (mine.state === "wait"
       ? '<p class="bubble ai wait">🤖 考え中… <span data-ai-sec aria-hidden="true">' + esc(C.waitText(Date.now() - mine.at)) + "</span>" + (mine.more ? "（続き " + mine.more + "/" + C.MAX_CONTINUE + "）" : "") + "</p>"
       : '<p class="bubble ai fail">⚠️ 頼めませんでした: ' + esc(mine.err) + "</p>");
-    $("chatLog").innerHTML = (t ? t.chat.map((c) => '<p class="bubble ' + (c.role === "user" ? "me" : "ai") + '">' + esc(c.text) + "</p>" + (c.role === "user" ? "" : sourcesHtml(c.sources))).join("") : "") + now;
+    $("chatLog").innerHTML = chatHtml(t ? t.chat : []) + now;
+  }
+  // やりとりを予定ごとにまとめる（#95）。いちばん新しい塊（今の予定）はそのまま出し、前の予定の塊は閉じた欄にする
+  function chatHtml(chat) {
+    const bubbles = (items) => items.map((c) => '<p class="bubble ' + (c.role === "user" ? "me" : "ai") + '">' + esc(c.text) + "</p>" + (c.role === "user" ? "" : sourcesHtml(c.sources))).join("");
+    const gs = C.chatGroups(chat);
+    if (!gs.length) return "";
+    const cur = gs[gs.length - 1];
+    const old = gs.slice(0, -1).reverse().map((g) =>
+      '<details class="chatOld"><summary>🗂️ ' + (g.title ? "前の予定「" + esc(C.clip(g.title, 24)) + "」" : "前のやりとり") + "（" + g.items.length + " 件）</summary>" + bubbles(g.items) + "</details>").join("");
+    const head = gs.length > 1 || cur.title ? '<p class="chatHead">🗓️ ' + (cur.title ? "「" + esc(C.clip(cur.title, 24)) + "」のやりとり" : "これまでのやりとり") + "</p>" : "";
+    return old + head + bubbles(cur.items);
+  }
+  // AI に頼んでいる間のカード（#95。ゲーム工房の作っている間のカードを元にした 2026-12-05）。
+  // 何を頼んだか・段（送った → 調べて作っている → できた）・秒・目安の棒。秒と棒は pendTick が 1 秒ごとに動かす
+  function aiCardHtml(m) {
+    const done = m.state === "done", ms = Date.now() - m.at;
+    const verb = m.isNew ? "作って" : "直して";
+    const extra = [m.more ? "➕ 返事が長いので続きを受け取っています " + m.more + "/" + C.MAX_CONTINUE : "",
+      m.pauses ? "🔎 調べものが長いので続けています " + m.pauses + "/2" : "",
+      m.resent ? "🔁 通信が切れたので送り直しました " + m.resent + "/" + C.MAX_RESEND : ""].filter(Boolean);
+    return '<div class="aiCard' + (done ? " done" : "") + '" role="status">' +
+      '<div class="acScene" aria-hidden="true"><span class="acBot">' + (done ? "🎉" : "🤖") + '</span><span class="acPen">' + (m.search ? "🔎" : "✏️") + "</span>" +
+      '<span class="acSpark s1">✨</span><span class="acSpark s2">🗺️</span><span class="acSpark s3">✨</span></div>' +
+      '<p class="acWhat">「' + esc(C.clip(m.text, 60)) + "」</p>" +
+      '<p class="acTitle">' + (done ? "予定ができました" : "AI が予定を" + verb + "います") + "</p>" +
+      '<ol class="acSteps" aria-label="進み具合"><li class="ok">📨 送った</li><li class="' + (done ? "ok" : "on") + '">' + (m.search ? "🔎 調べて" + verb + "いる" : "🗓️ " + verb + "いる") + '</li><li class="' + (done ? "ok" : "") + '">✅ できた</li></ol>' +
+      '<div class="acBar" title="かかった時間からの目安（本当の進み具合ではありません）"><span data-ai-bar style="width:' + (done ? 100 : C.waitPct(ms, m.search ? 70 : 40)) + '%"></span></div>' +
+      '<p class="acTime"><b data-ai-sec aria-hidden="true">' + esc(C.waitText(ms)) + '</b> <span class="acHint">' + (done ? "" : m.search ? "目安 1〜3 分" : "目安 30 秒〜2 分") + "</span></p>" +
+      (extra.length ? '<p class="acExtra">' + extra.map(esc).join("<br>") + "</p>" : "") +
+      (done ? "" : '<p class="note acNote">止まってはいません。ほかのタブや札を見ていても続きます。ほかのアプリへ切り替えて通信が切れたら、戻ったときに送り直します（たびすけを閉じると止まります）。</p>') +
+      "</div>";
   }
   // 「AI とのやりとり」を開いて、最後（いま送った文）が見える所へ動かす（#93）。PC の幅では右の列の中だけを動かす
   function showChatEnd() {
@@ -445,11 +506,28 @@
     b.querySelector(".tabName").textContent = st === "wait" ? "考え中 " + C.waitText(Date.now() - pend.at) : { done: "返事あり", fail: "失敗" }[st] || "予定";
     b.setAttribute("aria-label", "予定" + ({ wait: "（AI が考えています）", done: "（AI の返事が届きました）", fail: "（AI に頼めませんでした）" }[st] || ""));
     b.classList.toggle("aiWait", st === "wait");
+    syncFloat(st);
+  }
+  // 予定のほかのタブ（今日・旅の記録・設定）のいちばん上に、AI の様子の細い帯を出す（#95）。押すと予定へ移る
+  function syncFloat(st) {
+    const f = $("aiFloat");
+    if (!f) return;
+    f.hidden = !st || ui.tab === "plan";
+    // 中身は様子が変わったときだけ作り直す（毎秒作り直すと棒の動きが途切れる。秒と棒は pendTick が動かす）
+    if (f.hidden || f.dataset.st === st) { if (f.hidden) f.dataset.st = ""; return; }
+    f.dataset.st = st;
+    f.className = "aiFloat " + st;
+    f.innerHTML = st === "wait"
+      ? '<span class="afIcon" aria-hidden="true">🤖</span><span class="afText">AI が予定を' + (pend.isNew ? "作って" : "直して") + 'います <b data-ai-sec aria-hidden="true">' + esc(C.waitText(Date.now() - pend.at)) + "</b></span>" +
+        '<span class="afGo">見る ▸</span><span class="afBar" aria-hidden="true"><span data-ai-bar style="width:' + C.waitPct(Date.now() - pend.at, pend.search ? 70 : 40) + '%"></span></span>'
+      : st === "done" ? '<span class="afIcon" aria-hidden="true">✅</span><span class="afText">予定ができました</span><span class="afGo">見る ▸</span>'
+        : '<span class="afIcon" aria-hidden="true">⚠️</span><span class="afText">AI に頼めませんでした</span><span class="afGo">見る ▸</span>';
   }
   function pendTick() {
     if (!pend || pend.state !== "wait") return;
-    const s = C.waitText(Date.now() - pend.at);
+    const ms = Date.now() - pend.at, s = C.waitText(ms), w = C.waitPct(ms, pend.search ? 70 : 40) + "%";
     for (const el of document.querySelectorAll("[data-ai-sec]")) el.textContent = s;
+    for (const el of document.querySelectorAll("[data-ai-bar]")) el.style.width = w;
     syncAiTab();
   }
   // 頼めなかった文を下の欄に戻す（予定を開いていて、欄が空のときだけ。「今日」のメモの欄には入れない）
@@ -477,6 +555,9 @@
       cutHint: C.PLAN_CUT_HINT,
       // 返事が切れて続きを頼んでいる間は、待ちの知らせに「続き n/3」を添える（#94）
       onContinue: (n) => { if (job && pend === job && job.state === "wait") { job.more = n; renderPlan(); } },
+      // 調べものの続き・通信が切れて送り直したことも、待ちのカードに出す（#95）
+      onPause: (n) => { if (job && pend === job && job.state === "wait") { job.pauses = n; renderPlan(); } },
+      onResend: (n) => { if (job && pend === job && job.state === "wait") { job.resent = n; renderPlan(); } },
       messages: [{ role: "user", content: C.planUserMessage(t.plan, t.chat, text, C.localDate(Date.now())) }]
     });
     const r = C.parsePlanReply(reply.text);
@@ -484,7 +565,9 @@
     t.title = r.plan.title;
     const ai = { role: "assistant", text: r.reply || "予定を直しました。", at: Date.now() };
     if (reply.sources.length) ai.sources = reply.sources;
-    t.chat.push({ role: "user", text, at: Date.now() }, ai);
+    // どの予定のやりとりかを残す（予定の名前。やりとりを予定ごとにまとめるのに使う。#95）
+    ai.plan = r.plan.title;
+    t.chat.push({ role: "user", text, at: Date.now(), plan: r.plan.title }, ai);
     t.chat = t.chat.slice(-40);
     await saveTrip(t);
   }
@@ -838,6 +921,7 @@
   // ブログを作る: その日のメモと写真が前のブログより増えたときだけ
   // ボタンと知らせはブログのカードの中にある（#77）。知らせは覚えておき、ほかのカードへめくって戻っても出す
   let blogNote = null;   // { trip, day, text }
+  let blogTimer = null;  // ブログを書いている間の秒の時計（#95）
   async function makeBlog() {
     const t = trip(), p = plan();
     if (!t || !p || busy) return;
@@ -867,9 +951,17 @@
         const small = await resize(ph.blob, 512, 0.6);
         photos[r.photoId] = String(await blobToDataUrl(small)).replace(/^data:[^,]*,/, "");
       }
-      msg.textContent = "📝 AI がブログを書いています…";
+      // 書いている間は秒を数えて出す（止まっていないことが分かるように。#95）
+      const at = Date.now();
+      let extra = "";
+      const say = () => { msg.textContent = "📝 AI がブログを書いています… " + C.waitText(Date.now() - at) + extra; };
+      say();
+      blogTimer = setInterval(say, 1000);
       const content = C.blogContent({ title: t.title, date: C.dayDate(p, day), dayLabel: p.days[day].label, items: p.days[day].items, plan: p, actual: t.actual, prev, records: recs, fresh, photos });
-      const text = await callAi({ system: C.BLOG_SYSTEM, maxTokens: C.BLOG_MAX_TOKENS, cutHint: C.BLOG_CUT_HINT, messages: [{ role: "user", content }] });
+      const text = await callAi({ system: C.BLOG_SYSTEM, maxTokens: C.BLOG_MAX_TOKENS, cutHint: C.BLOG_CUT_HINT, messages: [{ role: "user", content }],
+        onContinue: (n) => { extra = "（➕ 続き " + n + "/" + C.MAX_CONTINUE + "）"; say(); },
+        onResend: (n) => { extra = "（🔁 送り直し " + n + "/" + C.MAX_RESEND + "）"; say(); } });
+      clearInterval(blogTimer);   // 下の「作りました」を、時計が上書きしないように先に止める
       const r = C.parseBlogReply(text);
       const b = { id: C.newId(), tripId: t.id, day, date: C.dayDate(p, day), at: Date.now(), title: r.title, body: r.body, recordIds: recs.map((x) => x.id), model: settings.model };
       blogs.push(b);
@@ -878,6 +970,7 @@
     } catch (e) {
       msg.textContent = "作れませんでした: " + ((e && e.message) || e);
     } finally {
+      clearInterval(blogTimer);
       busy = false;
       if (onCard()) renderCard();
     }
@@ -906,7 +999,8 @@
     let job = null;
     try {
       const t = await ensureTrip();
-      job = pend = { tripId: t.id, text, at: Date.now(), state: "wait", err: "", seen: false, restored: false };
+      job = pend = { tripId: t.id, text, at: Date.now(), state: "wait", err: "", seen: false, restored: false,
+        isNew: !t.plan, search: C.searchOn(settings), more: 0, pauses: 0, resent: 0, showDone: false };
       $("msg").value = "";
       $("msg").dispatchEvent(new Event("input"));
       pendTimer = setInterval(pendTick, 1000);
@@ -929,8 +1023,11 @@
       // 予定を見ているときに終わったら、その場で見たことにする。ほかのタブにいたら、下の「予定」のタブに印を残す
       if (job && pend === job) {
         job.seen = ui.tab === "plan";
-        if (job.state === "done" && job.seen) pend = null;
-        else restorePend();
+        if (job.state === "done" && job.seen) {
+          // できたことを少しの間カードで見せてから消す（#95。ゲーム工房の「できた！」と同じ）
+          job.showDone = true;
+          setTimeout(() => { if (pend === job) { pend = null; if (ui.tab === "plan") renderPlan(); } }, 1800);
+        } else restorePend();
       }
       // 待つ間に「今日」へ移っていたら、ボタンの字とカードを今の画面に合わせる（前は「送る」に戻り、カードは前の予定のままだった。#82）
       syncSend();
