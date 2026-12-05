@@ -227,7 +227,14 @@
     $("photoMenu").hidden = true;
     $("camBtn").setAttribute("aria-expanded", "false");
     setHint();
-    $("sendBtn").textContent = memo ? "残す" : "送る";
+    // 予定を開いたら、AI の返事・失敗の印（下のタブ）は見たことにする。失敗して戻せていない文は、欄が空なら戻す（#93）
+    if (tab === "plan" && pend && pend.state !== "wait") {
+      pend.seen = true;
+      if (pend.state === "done") pend = null;
+      else restorePend();
+    }
+    syncSend();
+    syncAiTab();
     if (tab === "plan") renderPlan();
     if (tab === "today") { pickToday(); renderToday(); }
     if (tab === "log") renderLog();
@@ -293,7 +300,15 @@
     if (p && !planChips(p).some((c) => c[0] === ui.planGenre)) ui.planGenre = "all";
     $("planChips").innerHTML = p ? chipsHtml(planChips(p), ui.planGenre, "data-g") : "";
     const last = t && t.chat.length ? t.chat[t.chat.length - 1] : null;
-    const say = last && last.role === "assistant" && last.text ? '<p class="aiSay">💬 ' + esc(last.text) + "</p>" + sourcesHtml(last.sources) : "";
+    // AI に頼んでいる間・頼めなかったときは、どの札でもいちばん上に知らせを出す（#93）。秒は読み上げない（1 秒ごとに変わるため）
+    const mine = pend && t && pend.tripId === t.id && pend.state !== "done" ? pend : null;
+    const say = mine && mine.state === "wait"
+      ? '<p class="aiSay aiNow" role="status">🤖 AI に頼んでいます… <b data-ai-sec aria-hidden="true">' + esc(C.waitText(Date.now() - mine.at)) + "</b>" +
+        "<small>「" + esc(C.clip(mine.text, 60)) + "」　ほかのタブや札を見ていても続きます（たびすけを閉じると止まります）。</small></p>"
+      : mine
+        ? '<p class="aiSay aiFail" role="alert">⚠️ AI に頼めませんでした: ' + esc(mine.err) +
+          "<small>" + (mine.restored ? "送った文は下の欄に戻しました。もう一度送れます。" : "送った文は、下の「💬 AI とのやりとり」に残っています。") + "</small></p>"
+        : last && last.role === "assistant" && last.text ? '<p class="aiSay">💬 ' + esc(last.text) + "</p>" + sourcesHtml(last.sources) : "";
     let h = "";
     if (!p) {
       h = '<div class="empty"><p>🧳 まだ予定がありません。</p><p>下の欄に、旅のメモを書いて送ってください。AI が予定を作ります。</p>' +
@@ -313,8 +328,20 @@
     if (p && !C.hasDates(p)) h = '<p class="aiSay">🗓️ 旅の日付がまだ決まっていません。下の欄で AI に伝えてください（例: 「12/20 から」）。日付が入ると、その日に「今日」に出ます。</p>' + h;
     if (p) h += '<p class="note">左右にはらうと、スケジュール・スポット・宿などの札を切り替えられます。</p><p class="note">下の欄から AI に直してもらえます（例: 「2 日目の昼を海鮮に」「温泉をまとめたジャンルを足して」）。</p>';
     $("planBody").innerHTML = say + h;
-    $("chatBox").hidden = !t || !t.chat.length;
-    $("chatLog").innerHTML = t ? t.chat.map((c) => '<p class="bubble ' + (c.role === "user" ? "me" : "ai") + '">' + esc(c.text) + "</p>" + (c.role === "user" ? "" : sourcesHtml(c.sources))).join("") : "";
+    $("chatBox").hidden = !t || (!t.chat.length && !mine);
+    // 送った文は、返事が来る前からやりとりの最後に出す。待っている間は「考え中」、頼めなかったときはそのわけを続ける（#93）
+    const now = !mine ? "" : '<p class="bubble me">' + esc(mine.text) + "</p>" + (mine.state === "wait"
+      ? '<p class="bubble ai wait">🤖 考え中… <span data-ai-sec aria-hidden="true">' + esc(C.waitText(Date.now() - mine.at)) + "</span></p>"
+      : '<p class="bubble ai fail">⚠️ 頼めませんでした: ' + esc(mine.err) + "</p>");
+    $("chatLog").innerHTML = (t ? t.chat.map((c) => '<p class="bubble ' + (c.role === "user" ? "me" : "ai") + '">' + esc(c.text) + "</p>" + (c.role === "user" ? "" : sourcesHtml(c.sources))).join("") : "") + now;
+  }
+  // 「AI とのやりとり」を開いて、最後（いま送った文）が見える所へ動かす（#93）。PC の幅では右の列の中だけを動かす
+  function showChatEnd() {
+    const box = $("chatBox");
+    if (ui.tab !== "plan" || box.hidden) return;
+    box.open = true;
+    if (wideMq && wideMq.matches) box.scrollTop = box.scrollHeight;
+    else { const m = document.getElementById("main"); m.scrollTop = m.scrollHeight; }
   }
   // PC の幅（style.css の 900px 以上と同じ）では、予定の右の列に「AI とのやりとり」を開いて出す（#84）。
   // 幅が変わって PC の幅になったときだけ開く（人が閉じたら、そのまま）。スマホの幅では前と同じく閉じたまま。
@@ -386,8 +413,39 @@
 
   // 予定の欄から AI に送る
   let busy = false;
-  async function sendPlan(text) {
-    if (!settings.apiKey) throw new Error("🔑 先に ⚙️ 設定で API キーを入れてください");
+  // いま AI に頼んでいる文（#93）。{ tripId, text, at, state: "wait"・"done"・"fail", err, seen, restored }。
+  // 開いている間だけ覚える（保存しない）。done は、予定のタブで見たら消す。fail は、次に送るまでやりとりに残す。
+  let pend = null, pendTimer = null;
+  // 送るボタン: 予定では、待っている間は押せない「考え中…」。今日のメモは AI を使わないので、待っている間も残せる
+  function syncSend() {
+    const wait = !!pend && pend.state === "wait" && ui.tab !== "today";
+    $("sendBtn").disabled = wait;
+    $("sendBtn").textContent = ui.tab === "today" ? "残す" : wait ? "考え中…" : "送る";
+  }
+  // 下の「予定」のタブに、AI の様子を出す（どのタブを見ていても、動いているか・返事が来たか・失敗したかが分かる）
+  function syncAiTab() {
+    const b = document.querySelector('.tabs button[data-tab="plan"]');
+    if (!b) return;
+    const st = !pend ? "" : pend.state === "wait" ? "wait" : pend.seen ? "" : pend.state;
+    b.querySelector(".tabIcon").textContent = { wait: "🤖", done: "✅", fail: "⚠️" }[st] || "🗓️";
+    b.querySelector(".tabName").textContent = st === "wait" ? "考え中 " + C.waitText(Date.now() - pend.at) : { done: "返事あり", fail: "失敗" }[st] || "予定";
+    b.setAttribute("aria-label", "予定" + ({ wait: "（AI が考えています）", done: "（AI の返事が届きました）", fail: "（AI に頼めませんでした）" }[st] || ""));
+    b.classList.toggle("aiWait", st === "wait");
+  }
+  function pendTick() {
+    if (!pend || pend.state !== "wait") return;
+    const s = C.waitText(Date.now() - pend.at);
+    for (const el of document.querySelectorAll("[data-ai-sec]")) el.textContent = s;
+    syncAiTab();
+  }
+  // 頼めなかった文を下の欄に戻す（予定を開いていて、欄が空のときだけ。「今日」のメモの欄には入れない）
+  function restorePend() {
+    if (!pend || pend.state !== "fail" || pend.restored || ui.tab !== "plan" || $("msg").value.trim()) return;
+    $("msg").value = pend.text;
+    $("msg").dispatchEvent(new Event("input"));
+    pend.restored = true;
+  }
+  async function ensureTrip() {
     let t = trip();
     if (!t) {
       t = { id: C.newId(), title: "新しい旅", createdAt: Date.now(), updatedAt: Date.now(), plan: null, chat: [], actual: {} };
@@ -396,6 +454,9 @@
       await saveTrip(t);
       await put("kv", tripId, "current");
     }
+    return t;
+  }
+  async function sendPlan(t, text) {
     const search = C.searchOn(settings);
     const reply = await callAi({
       system: C.planSystem(search), maxTokens: C.PLAN_MAX_TOKENS, tools: search ? [C.WEB_SEARCH_TOOL] : [], withSources: true,
@@ -821,21 +882,42 @@
       return;
     }
     if (busy) { $("sendErr").textContent = "AI の返事を待っています。終わってから送ってください"; return; }
+    if (!settings.apiKey) { $("sendErr").textContent = "🔑 先に ⚙️ 設定で API キーを入れてください"; return; }
     busy = true;
-    $("sendBtn").disabled = true;
-    $("sendBtn").textContent = "考え中…";
+    // 送ったらすぐ、欄を空にして、送った文と「考え中」をやりとりの最後に出す（#93。前は、返事が来るまで欄に残り、
+    // タブを替えるとボタンが「送る」に戻って、動いているのかが分からなかった）
+    let job = null;
     try {
-      await sendPlan(text);
+      const t = await ensureTrip();
+      job = pend = { tripId: t.id, text, at: Date.now(), state: "wait", err: "", seen: false, restored: false };
       $("msg").value = "";
+      $("msg").dispatchEvent(new Event("input"));
+      pendTimer = setInterval(pendTick, 1000);
+      syncSend();
+      syncAiTab();
+      renderPlan();
+      showChatEnd();
+      await sendPlan(t, text);
+      job.state = "done";
       ui.planGenre = "all";
       ui.dayTrip = null;
     } catch (err) {
-      $("sendErr").textContent = (err && err.message) || String(err);
+      const m = (err && err.message) || String(err);
+      if (job) { job.state = "fail"; job.err = m; }
+      else $("sendErr").textContent = m;
     } finally {
       busy = false;
-      $("sendBtn").disabled = false;
+      clearInterval(pendTimer);
+      pendTimer = null;
+      // 予定を見ているときに終わったら、その場で見たことにする。ほかのタブにいたら、下の「予定」のタブに印を残す
+      if (job && pend === job) {
+        job.seen = ui.tab === "plan";
+        if (job.state === "done" && job.seen) pend = null;
+        else restorePend();
+      }
       // 待つ間に「今日」へ移っていたら、ボタンの字とカードを今の画面に合わせる（前は「送る」に戻り、カードは前の予定のままだった。#82）
-      $("sendBtn").textContent = ui.tab === "today" ? "残す" : "送る";
+      syncSend();
+      syncAiTab();
       renderPlan();
       if (ui.tab === "today") { pickToday(); renderToday(); }
       setHint();

@@ -7,7 +7,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v12";
+  const APP_VERSION = "crypto_lab_travel-v13";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -578,8 +578,19 @@
     return ids[(((i + step) % ids.length) + ids.length) % ids.length];
   }
 
+  /** AI の返事を待っている時間の文（#93）。「12 秒」「1 分 5 秒」。 */
+  function waitText(ms) {
+    const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+    return s < 60 ? s + " 秒" : Math.floor(s / 60) + " 分 " + (s % 60) + " 秒";
+  }
+  /** 長い文を n 文字で切って「…」を付ける（待っている間の知らせに、送った文を短く出す。#93）。 */
+  function clip(text, n) {
+    const a = Array.from(String(text == null ? "" : text).replace(/\s+/g, " ").trim());
+    return a.length > n ? a.slice(0, n).join("") + "…" : a.join("");
+  }
+
   const api = {
-    APP_VERSION, parseSwVersion, shortVersion, SWIPE_MIN, swipeStep, stepId,
+    APP_VERSION, parseSwVersion, shortVersion, SWIPE_MIN, swipeStep, stepId, waitText, clip,
     ENDPOINT, PLAN_MAX_TOKENS, BLOG_MAX_TOKENS, MAX_MESSAGE, DEFAULT_MODEL, MODELS, validModel, validKey, buildRequest, readReply, readJsonBlock,
     SEARCH_MAX_USES, SEARCH_USD, WEB_SEARCH_TOOL, searchOn, safeUrl, readSources,
     TRACK_INTERVALS, TRACK_DEFAULT, TRACK_MAX, trackOn, trackMinutes, trackDue, addTrack, trackOfDay, trackTrip,

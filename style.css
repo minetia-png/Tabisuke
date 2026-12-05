@@ -56,6 +56,18 @@ main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .bubble { padding: 8px 12px; border-radius: 12px; margin: 6px 0; white-space: pre-wrap; max-width: 90%; }
 .bubble.me { background: #1d8a7a; color: #fff; margin-left: auto; }
 .bubble.ai { background: #fff; border: 1px solid #d5e9e4; }
+/* AI に頼んでいる間・頼めなかったときの知らせ（#93）: 予定のいちばん上・やりとりの最後・下の「予定」のタブ */
+.aiSay small { display: block; margin-top: 4px; font-size: 12px; color: #5b6f6c; }
+.aiSay.aiNow { border-color: #1d8a7a; }
+.aiSay.aiFail, .bubble.ai.fail { border-color: #efb1a8; color: #c0392b; }
+.bubble.wait, .tabs button.aiWait .tabIcon { animation: aiPulse .9s ease-in-out infinite alternate; }
+@keyframes aiPulse { from { opacity: 1; } to { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .bubble.wait, .tabs button.aiWait .tabIcon { animation: none; } }
+@media (prefers-color-scheme: dark) {
+  .aiSay small { color: #9fbcb6; }
+  .aiSay.aiNow { border-color: #5fd3bf; }
+  .aiSay.aiFail, .bubble.ai.fail { border-color: #7a3a34; color: #ff8f85; }
+}
 /* AI がウェブで調べたページ（#68） */
 .sources { font-size: 13px; margin: 4px 0 8px; }
 .sources summary { min-height: 32px; display: flex; align-items: center; cursor: pointer; color: #14695d; }
