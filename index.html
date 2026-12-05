@@ -40,7 +40,7 @@
     <!-- 今日 -->
     <section id="todayView" class="view" data-screen="travel.today" hidden>
       <div class="chips" id="dayChips" aria-label="日を選ぶ"></div>
-      <div class="genreBar" id="genreBar" aria-hidden="true"></div>
+      <div class="genreBar" id="genreBar" aria-label="ジャンルを選ぶ"></div>
       <div id="card" class="card" tabindex="0" aria-live="polite"></div>
       <div class="cardNav">
         <button type="button" id="cardUp" title="前の時間" aria-label="前の時間">▲</button>
@@ -48,11 +48,7 @@
         <button type="button" id="cardRight" title="次のジャンル" aria-label="次のジャンル">▶</button>
         <button type="button" id="cardDown" title="次の時間" aria-label="次の時間">▼</button>
       </div>
-      <p class="hint">上下にはらうと前後の時間、左右にはらうとジャンルが変わります</p>
-      <div class="blogRow">
-        <button type="button" id="makeBlog">📝 この日のブログを作る</button>
-        <span id="blogMsg" class="note"></span>
-      </div>
+      <p class="hint">上下にはらうと前後の時間、左右にはらうとジャンルが変わります。上の印を押しても移れます（ブログを作るのは ✍️）</p>
     </section>
 
     <!-- 旅の記録 -->
@@ -82,10 +78,22 @@
         <button type="button" id="saveKey">保存</button>
         <button type="button" id="clearKey" class="danger">消す</button>
       </div>
-      <p class="note">キーはこの端末のブラウザの中にだけ置きます。送り先は Anthropic の API だけです。</p>
+      <p class="note">キーはこの端末のブラウザの中にだけ置きます。このページの送り先は Anthropic の API だけです。</p>
       <h2>🤖 モデル</h2>
       <select id="model" aria-label="モデル"></select>
       <input type="text" id="modelOther" placeholder="モデルの名前（英数字と - . _）" aria-label="その他のモデルの名前" hidden>
+      <h2>🔎 ウェブで調べる</h2>
+      <label class="row"><input type="checkbox" id="webSearch"> 予定を作る・直すとき、AI がウェブで営業時間・値段・イベントなどを確かめる</label>
+      <p class="note">検索は Anthropic のサーバーが行い、検索の語が Anthropic を通して検索の会社へ渡ります。検索 1 回ごとに約 $0.01（1 回の頼みで 5 回まで）と、読んだページの分のトークンの費用が増えます。ブログを作るときは調べません。</p>
+      <!-- 位置の自動の記録（足あと。#79）。既定は入。開いている間だけ取る -->
+      <h2>📍 位置を自動で記録する</h2>
+      <label class="row"><input type="checkbox" id="trackOn"> 旅の日に、たびすけを開いている間、決めた間隔で今の位置を残す（足あと）</label>
+      <div class="row">
+        <select id="trackMin" aria-label="位置を記録する間隔"></select>
+        <button type="button" id="trackClear" class="danger">足あとを消す</button>
+      </div>
+      <p class="note" id="trackNow" role="status"></p>
+      <p class="note">足あとはこの端末の中にだけ置き、「今日」の 🗺️ マップに細い線で出します。<b>AI には送りません</b>（ブログにも書き出しにも入りません）。たびすけを閉じている間・ほかのアプリを使っている間・画面を消している間は、ブラウザの決まりで位置を取れません。戻ってきたときにすぐ 1 回取ります。初めて取るときに、端末が位置情報の許可を尋ねます。</p>
       <h2>📤 ブログを書き出す</h2>
       <div class="row">
         <select id="exportTrip" aria-label="書き出す旅"></select>
@@ -99,7 +107,7 @@
         <button type="button" id="checkVer">🔄 最新か確かめる</button>
       </div>
       <p id="verMsg" class="note"></p>
-      <p class="note">AI に送るのは、予定の欄に書いたメッセージと今の予定、ブログを作るときのその日の予定・メモ・小さくした写真・時刻・位置だけです。「今日」のメモは、ブログを作るまで送りません。</p>
+      <p class="note">AI に送るのは、予定の欄に書いたメッセージと今の予定、ブログを作るときのその日の予定・メモ・小さくした写真・時刻・位置（メモ・写真に付いた位置）だけです。「今日」のメモは、ブログを作るまで送りません。自動で記録した足あとは送りません。</p>
       <button type="button" id="resetAll" class="danger resetRow">全部消して初期化する</button>
     </section>
   </main>
@@ -107,8 +115,12 @@
   <!-- 下の送る欄: 予定では AI へ、今日ではメモ（AI へは送らない） -->
   <form id="sendBar" class="sendBar">
     <div class="sendRow">
-      <button type="button" id="camBtn" class="iconBtn" title="写真を撮る" aria-label="写真を撮る" hidden>📷</button>
-      <button type="button" id="fileBtn" class="iconBtn" title="写真を読み込む" aria-label="写真を読み込む" hidden>🖼️</button>
+      <!-- 写真は 📷 の 1 つにまとめた（#78）。押すと「撮る」「読み込む」の小さな窓が上に出る -->
+      <button type="button" id="camBtn" class="iconBtn" title="写真（撮る・読み込む）" aria-label="写真（撮る・読み込む）" aria-haspopup="menu" aria-expanded="false" aria-controls="photoMenu" hidden>📷</button>
+      <div id="photoMenu" class="photoMenu" role="menu" hidden>
+        <button type="button" id="camPick" role="menuitem">📷 撮る</button>
+        <button type="button" id="filePick" role="menuitem">🖼️ 読み込む</button>
+      </div>
       <textarea id="msg" rows="1" maxlength="4000"></textarea>
       <button type="submit" id="sendBtn">送る</button>
     </div>

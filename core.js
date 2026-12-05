@@ -1,12 +1,13 @@
 // 旅アプリ「たびすけ」（travel/。Issue #53）の、DOM に触らない部品。
 // 送り先は Anthropic の Messages API だけ（ページの CSP でも connect-src をそこと同じ住所だけに絞る）。キーは URL に入れない。
+// 「ウェブで調べる」を入れると、検索の語が Anthropic を通して検索の会社へ渡る（検索は Anthropic のサーバーが行う。#68）。
 // 作りはゲーム工房（game_studio/core.js）を元にした（送り方・モデルの並び・使った額の概算）。
 // ブラウザでは window.CL_TRAVEL に、Node（テスト）では module.exports に出す。
 (function (root) {
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v1";
+  const APP_VERSION = "crypto_lab_travel-v8";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -40,15 +41,78 @@
         "anthropic-version": "2023-06-01",
         "anthropic-dangerous-direct-browser-access": "true"
       },
-      body: { model: s.model, max_tokens: o.maxTokens, system: o.system, messages: o.messages }
+      body: Object.assign({ model: s.model, max_tokens: o.maxTokens, system: o.system, messages: o.messages }, o.tools && o.tools.length ? { tools: o.tools } : {})
     };
   }
 
-  /** 返事から文と、出力の上限で切れたか（cut）を取り出す。 */
+  // ウェブで調べる（#68）。検索は Anthropic のサーバーの側で行うので、このページの送り先は api.anthropic.com のまま。
+  // 1 回の頼みで検索する回数の上限。検索 1 回ごとに費用がかかる（SEARCH_USD）。
+  const SEARCH_MAX_USES = 5;
+  const SEARCH_USD = 0.01;
+  const WEB_SEARCH_TOOL = { type: "web_search_20250305", name: "web_search", max_uses: SEARCH_MAX_USES };
+  /** 設定の「ウェブで調べる」。入れていない（古い設定）ときは入（#68 の返事で既定は入）。 */
+  function searchOn(s) { return !(s && s.webSearch === false); }
+
+  // 位置の自動の記録（足あと。#79）。たびすけを開いている間だけ、決めた間隔で今の位置をこの端末に残す。AI には送らない。
+  const TRACK_INTERVALS = [1, 5, 10, 30];   // 分
+  const TRACK_DEFAULT = 5;
+  const TRACK_MAX = 3000;                   // 1 つの旅で残す点の上限（超えたら古い点から落とす）
+  /** 設定の「位置を自動で記録する」。入れていない（古い設定）ときは入（#79 の返事で既定は入）。 */
+  function trackOn(s) { return !(s && s.track === false); }
+  /** 記録の間隔（分）。決まった値でなければ既定。 */
+  function trackMinutes(s) { const m = s ? +s.trackMin : NaN; return TRACK_INTERVALS.includes(m) ? m : TRACK_DEFAULT; }
+  /** 次の点を取る時か。last は前に取った（試した）時刻。時計が戻っていたら取る。 */
+  function trackDue(last, now, minutes) { return !last || now < last || now - last >= minutes * 60000 - 5000; }
+  /** 足あとに 1 点足した新しい並びを返す。形の違う点は足さない。 */
+  function addTrack(list, pt, max) {
+    const out = Array.isArray(list) ? list.slice() : [];
+    const ok = pt && isFinite(pt.at) && typeof pt.lat === "number" && typeof pt.lng === "number" && isFinite(pt.lat) && isFinite(pt.lng) && Math.abs(pt.lat) <= 90 && Math.abs(pt.lng) <= 180;
+    if (ok) out.push({ at: +pt.at, lat: pt.lat, lng: pt.lng });
+    const n = max || TRACK_MAX;
+    return out.length > n ? out.slice(out.length - n) : out;
+  }
+  /** その日（YYYY-MM-DD。端末の時刻）の足あと。時刻の順。 */
+  function trackOfDay(list, date) {
+    if (!date || !Array.isArray(list)) return [];
+    return list.filter((p) => p && isFinite(p.at) && localDate(p.at) === date).sort((a, b) => a.at - b.at);
+  }
+  /** 足あとを残す旅。今日（端末の日付）が旅の日の予定を持つ旅で、選んでいる旅を先に見る。無ければ null（記録しない）。 */
+  function trackTrip(trips, currentId, now) {
+    const today = localDate(now);
+    const has = (t) => !!(t && t.plan && Array.isArray(t.plan.days) && t.plan.days.some((d, i) => dayDate(t.plan, i) === today));
+    const list = Array.isArray(trips) ? trips : [];
+    return list.find((t) => t.id === currentId && has(t)) || list.find(has) || null;
+  }
+
+  /** 返事から文と、出力の上限で切れたか（cut）、途中で止まったか（paused。続きを頼む）、出典（sources）を取り出す。 */
   function readReply(v) {
     v = v || {};
-    const text = (Array.isArray(v.content) ? v.content : []).map((b) => (b && b.type === "text" && typeof b.text === "string" ? b.text : "")).join("");
-    return { text, cut: v.stop_reason === "max_tokens" };
+    const blocks = Array.isArray(v.content) ? v.content : [];
+    const text = blocks.map((b) => (b && b.type === "text" && typeof b.text === "string" ? b.text : "")).join("");
+    return { text, cut: v.stop_reason === "max_tokens", paused: v.stop_reason === "pause_turn", sources: readSources(blocks) };
+  }
+
+  /** http・https の住所だけを通す（ほかは ""）。 */
+  function safeUrl(u) {
+    if (typeof u !== "string" || u.length > 2000) return "";
+    try { const x = new URL(u); return x.protocol === "https:" || x.protocol === "http:" ? x.href : ""; } catch (e) { return ""; }
+  }
+  /** 出典の一覧 [{url, title}]。文に付いた引用を先に、無ければ検索で見たページを。同じ住所は 1 つ。8 つまで。 */
+  function readSources(blocks) {
+    const cited = [], seen = [];
+    for (const b of blocks || []) {
+      if (!b) continue;
+      if (b.type === "text" && Array.isArray(b.citations)) for (const c of b.citations) if (c && c.type === "web_search_result_location") cited.push(c);
+      if (b.type === "web_search_tool_result" && Array.isArray(b.content)) for (const r of b.content) if (r && r.type === "web_search_result") seen.push(r);
+    }
+    const out = [];
+    for (const x of cited.length ? cited : seen) {
+      const url = safeUrl(x.url);
+      if (!url || out.some((o) => o.url === url)) continue;
+      out.push({ url, title: str(x.title, 120) || url });
+      if (out.length >= 8) break;
+    }
+    return out;
   }
 
   /** 返事の中の ```json の囲みを読む。無ければ全体を JSON として読んでみる。読めなければ投げる。 */
@@ -77,8 +141,34 @@
     ["other", "そのほか", "📝"]
   ];
   const KIND_IDS = KINDS.map((k) => k[0]);
-  function kindLabel(id) { const k = KINDS.find((x) => x[0] === id) || KINDS[5]; return k[2] + " " + k[1]; }
-  function kindIcon(id) { return (KINDS.find((x) => x[0] === id) || KINDS[5])[2]; }
+  // 予定ごとに足せるジャンル（#69）。AI がやりとりの中で、まとめて見たほうがよい塊（例: 温泉めぐり・お土産）を足す。
+  // id は英小文字で始まる英数字と _（20 字まで）。決まったジャンルと札の名前（all・map・more・compare）とは重ねない。8 つまで。
+  const RESERVED_IDS = [...KIND_IDS, "all", "map", "more", "compare"];
+  const MAX_CUSTOM_GENRES = 8;
+  function normGenres(list) {
+    const out = [];
+    for (const g of Array.isArray(list) ? list : []) {
+      if (!g || typeof g !== "object") continue;
+      const id = str(g.id, 20).toLowerCase();
+      if (!/^[a-z][a-z0-9_]{0,19}$/.test(id) || RESERVED_IDS.includes(id) || out.some((x) => x.id === id)) continue;
+      const name = str(g.name, 12);
+      if (!name) continue;
+      const icon = [...str(g.icon, 16)].slice(0, 4).join("") || "🔖";
+      out.push({ id, name, icon });
+      if (out.length >= MAX_CUSTOM_GENRES) break;
+    }
+    return out;
+  }
+  /** 予定で足したジャンルを、KINDS と同じ [id, 名前, 絵] の形で。 */
+  function extraKinds(plan) { return plan && Array.isArray(plan.genres) ? plan.genres.map((g) => [g.id, g.name, g.icon]) : []; }
+  /** その予定で使えるジャンル（決まった KINDS の「そのほか」の前に、予定で足したもの）。 */
+  function planKinds(plan) {
+    const extra = extraKinds(plan);
+    return extra.length ? [...KINDS.slice(0, 5), ...extra, KINDS[5]] : KINDS;
+  }
+  function findKind(id, plan) { return planKinds(plan).find((x) => x[0] === id) || KINDS[5]; }
+  function kindLabel(id, plan) { const k = findKind(id, plan); return k[2] + " " + k[1]; }
+  function kindIcon(id, plan) { return findKind(id, plan)[2]; }
 
   // 今日の画面で左右にめくるジャンル。all は時間どおりの全部
   const GENRES = [
@@ -91,13 +181,25 @@
     ["map", "マップ", "🗺️"],
     ["compare", "予定と実際", "⚖️"]
   ];
+  // 下の送る欄のヒント（#69）。iPhone の幅で 1 行に収まる短さにする（2 行になると欄の高さで下が切れて読めない）。
+  // 絵文字は付けない（💬 がボタンに見えるため）。くわしい説明は、予定が無いときの画面に出す。
+  const PLACEHOLDERS = {
+    newPlan: "旅のメモを書いて AI に送る",
+    plan: "AI に直してほしいことを書く",
+    memo: "メモ（AI に送らない）"
+  };
+  /** 今日の画面でめくるジャンル。予定で足したジャンルは「宿」のあと、「マップ」の前に入る。 */
+  function planGenres(plan) {
+    const k = GENRES.findIndex((g) => g[0] === "map");
+    return [...GENRES.slice(0, k), ...extraKinds(plan), ...GENRES.slice(k)];
+  }
 
   const PLAN_SYSTEM = [
     "あなたは旅の予定を作り、利用者のメッセージに合わせて直す係です。",
     "返事は、はじめに利用者への短い一言（3 行まで）を書き、そのあとに予定の全体を 1 つの ```json の囲みで返してください。予定を変えないときも全体を返します。",
     "JSON の形:",
-    '{"title":"旅のタイトル","startDate":"YYYY-MM-DD か空","days":[{"date":"YYYY-MM-DD か空","label":"1 日目 京都","items":[',
-    '{"time":"HH:MM","end":"HH:MM か空","kind":"move|spot|meal|snack|hotel|other","title":"名前","place":"地図で探せる場所の名前","lat":35.0,"lng":135.7,',
+    '{"title":"旅のタイトル","startDate":"YYYY-MM-DD か空","genres":[{"id":"onsen","name":"温泉","icon":"♨️"}],"days":[{"date":"YYYY-MM-DD か空","label":"1 日目 京都","items":[',
+    '{"time":"HH:MM","end":"HH:MM か空","kind":"move|spot|meal|snack|hotel|other か genres の id","title":"名前","place":"地図で探せる場所の名前","lat":35.0,"lng":135.7,',
     '"hours":"営業時間","price":"目安の値段","note":"ひとこと・名物・注意","options":[{"name":"候補","note":"ひとこと"}]}]}],',
     '"specialties":[{"name":"名物","note":"どこで食べられるか"}],"notes":["持ち物や予約などのメモ"]}',
     "決まり:",
@@ -105,9 +207,21 @@
     "- 観光スポットには営業時間（hours）を、交通（kind move）には乗り物・乗る駅・降りる駅・かかる時間を note に書く。ホテルは kind hotel。",
     "- 時刻は 24 時間の HH:MM。各日の items は時刻の順。lat・lng は分かる範囲のおおよそ（分からなければ省く）。",
     "- 営業時間・値段は変わることがあるので、確かでないものは note に「要確認」と書く。",
+    "- genres は、決まった種類（交通・スポット・ごはん・おやつ・宿・そのほか）とは別に、まとめて見たほうがよい塊（例: 温泉めぐり・お土産・美術館・体験）があるときに足すジャンル。利用者に頼まれたとき、または同じ塊の項目が 3 つ以上あるときだけ足し、その項目の kind にその id を使う。id は英小文字で始まる英数字と _（20 字まで。move・spot・meal・snack・hotel・other・all・map・more・compare は使わない）、name は 6 字くらいまでの日本語、icon は絵文字 1 つ。8 つまで。要らなければ genres は空の配列。今の予定にある genres は、利用者が消してと書かない限り残す。",
+    "- 旅の日付（startDate・date）は、利用者がメモかやりとりで書いた日付だけを使う（「来週の土曜」などは、メッセージの「今日の日付」から数える）。書かれていなければ、今日などの日付を作らずに startDate と date を空にし、返事の一言で「旅はいつからですか？（例: 12/20 から 2 泊）」のように日付を聞く（#70）。日付が分かったら startDate に入れる。",
     "- 利用者が直してほしいと書いた所だけを変え、ほかは残す。",
     "- 画面の文は日本語。"
   ].join("\n");
+  // 「ウェブで調べる」の入・切で、予定の指示文の後ろに足す決まり（#68）
+  const PLAN_SEARCH_NOTE = [
+    "ウェブ検索（web_search）が使えます:",
+    "- 営業時間・定休日・値段・予約の要否・期間限定のイベント・交通の時刻など、変わりやすいことは検索で確かめてから書く。検索は必要な所に絞り、1 回の返事で 5 回まで。",
+    "- 検索で確かめたものには「要確認」を付けない。確かめられなかったものには付ける。",
+    "- 返事の形（はじめの一言と、1 つの ```json の囲み）は変えない。JSON の中に出典の住所は書かない（出典は画面が別に出す）。"
+  ].join("\n");
+  const PLAN_NOSEARCH_NOTE = "今回はウェブ検索を使えません（利用者が設定で切っています）。知っている範囲で作り、変わりやすいことには「要確認」を付けてください。ネットにつながる機能が無いとは言わず、必要なら「⚙️ 設定の『ウェブで調べる』を入れると最新の情報で確かめられます」と伝えてください。";
+  /** 予定を頼むときの指示文。 */
+  function planSystem(search) { return PLAN_SYSTEM + "\n" + (search ? PLAN_SEARCH_NOTE : PLAN_NOSEARCH_NOTE); }
 
   function str(x, max) { return typeof x === "string" ? x.trim().slice(0, max || 300) : (typeof x === "number" && isFinite(x) ? String(x) : ""); }
   function num(x) { const n = typeof x === "string" ? parseFloat(x) : x; return typeof n === "number" && isFinite(n) ? n : null; }
@@ -122,6 +236,8 @@
   /** AI の予定を、画面で使う形にそろえる。変な値は捨てる。 */
   function normPlan(p) {
     p = p && typeof p === "object" ? p : {};
+    const genres = normGenres(p.genres);
+    const kindIds = [...KIND_IDS, ...genres.map((g) => g.id)];
     const days = (Array.isArray(p.days) ? p.days : []).slice(0, 30).map((d, i) => {
       d = d && typeof d === "object" ? d : {};
       const items = (Array.isArray(d.items) ? d.items : []).slice(0, 60).map((it) => {
@@ -130,7 +246,7 @@
         const ok = lat !== null && lng !== null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
         return {
           time: hhmm(it.time), end: hhmm(it.end),
-          kind: KIND_IDS.includes(it.kind) ? it.kind : "other",
+          kind: kindIds.includes(it.kind) ? it.kind : "other",
           title: str(it.title, 120) || "（名前なし）", place: str(it.place, 160),
           lat: ok ? lat : null, lng: ok ? lng : null,
           hours: str(it.hours, 120), price: str(it.price, 80), note: str(it.note, 600),
@@ -143,16 +259,19 @@
     return {
       title: str(p.title, 80) || "旅の予定",
       startDate: ymd(p.startDate),
+      // 予定で足したジャンル {id, name, icon}。AI へは今の予定の JSON としてこの形のまま送り、同じ形で返ってくる
+      genres,
       days,
       specialties: (Array.isArray(p.specialties) ? p.specialties : []).slice(0, 30).map((s) => ({ name: str(s && s.name, 80), note: str(s && s.note, 300) })).filter((s) => s.name),
       notes: (Array.isArray(p.notes) ? p.notes : []).slice(0, 30).map((n) => str(n, 300)).filter(Boolean)
     };
   }
 
-  /** 予定を作る・直すときに送る文。今の予定（無ければ「まだ無い」）と、最近のやりとりと、今のメッセージ。 */
-  function planUserMessage(plan, chat, message) {
+  /** 予定を作る・直すときに送る文。今日の日付（あれば。「来週」などを日付にするため。#70）、今の予定（無ければ「まだ無い」）と、最近のやりとりと、今のメッセージ。 */
+  function planUserMessage(plan, chat, message, today) {
     const recent = (chat || []).slice(-6).map((c) => (c.role === "user" ? "利用者: " : "あなた: ") + String(c.text).slice(0, 600)).join("\n");
     return [
+      today ? "## 今日の日付\n" + today + "（「来週」などを日付にするときだけ使う。旅の日付ではない）" : "",
       "## 今の予定",
       plan && plan.days && plan.days.length ? "```json\n" + JSON.stringify(plan) + "\n```" : "（まだ無い。下のメッセージから新しく作る）",
       recent ? "## 最近のやりとり\n" + recent : "",
@@ -176,6 +295,8 @@
     if (plan && plan.startDate) return addDays(plan.startDate, i);
     return "";
   }
+  /** 予定に日付があるか（1 日目の日付が分かるか）。無いと「今日」に出さない（#70）。 */
+  function hasDates(plan) { return !!(plan && plan.days && plan.days.length && dayDate(plan, 0)); }
   function addDays(date, n) {
     const t = Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10)) + n * 86400000;
     return new Date(t).toISOString().slice(0, 10);
@@ -339,7 +460,7 @@
     lines.push("## その日の予定");
     for (const it of o.items || []) {
       const a = o.actual && o.actual[itemKey(it)];
-      lines.push("- " + (it.time || "--:--") + " " + kindLabel(it.kind) + " " + it.title + (it.place ? "（" + it.place + "）" : "") + (a ? "　実際: " + localTime(a.at) : ""));
+      lines.push("- " + (it.time || "--:--") + " " + kindLabel(it.kind, o.plan) + " " + it.title + (it.place ? "（" + it.place + "）" : "") + (a ? "　実際: " + localTime(a.at) : ""));
     }
     if (o.prev) lines.push("## 前のブログ\n題: " + o.prev.title + "\n" + o.prev.body);
     lines.push("## メモと写真（時刻の順。" + (o.prev ? "前のブログより後に増えた分は「新」" : "全部が新しい分") + "）");
@@ -434,7 +555,8 @@
     let p = PRICES[model] || PRICE_UNKNOWN;
     const inT = n(u.input_tokens), cw = n(u.cache_creation_input_tokens), cr = n(u.cache_read_input_tokens), outT = n(u.output_tokens);
     if (model === "claude-haiku-5-5" && inT + cw + cr > 100000) p = [0.50, 2.50];
-    return ((inT + cw * 1.25 + cr * 0.1) * p[0] + outT * p[1]) / 1e6;
+    const st = u.server_tool_use && typeof u.server_tool_use === "object" ? u.server_tool_use : {};
+    return ((inT + cw * 1.25 + cr * 0.1) * p[0] + outT * p[1]) / 1e6 + n(st.web_search_requests) * SEARCH_USD;
   }
   function usd(x) { x = isFinite(x) && x > 0 ? x : 0; return "$" + (x < 1 ? x.toFixed(4) : x.toFixed(2)); }
 
@@ -444,8 +566,10 @@
   const api = {
     APP_VERSION, parseSwVersion, shortVersion,
     ENDPOINT, PLAN_MAX_TOKENS, BLOG_MAX_TOKENS, MAX_MESSAGE, DEFAULT_MODEL, MODELS, validModel, validKey, buildRequest, readReply, readJsonBlock,
-    KINDS, GENRES, kindLabel, kindIcon, PLAN_SYSTEM, normPlan, planUserMessage, parsePlanReply,
-    dayDate, addDays, localDate, localTime, pickDay, toMin, nowIndex, itemKey, compare, diffLabel,
+    SEARCH_MAX_USES, SEARCH_USD, WEB_SEARCH_TOOL, searchOn, safeUrl, readSources,
+    TRACK_INTERVALS, TRACK_DEFAULT, TRACK_MAX, trackOn, trackMinutes, trackDue, addTrack, trackOfDay, trackTrip,
+    KINDS, GENRES, RESERVED_IDS, normGenres, planKinds, planGenres, kindLabel, kindIcon, PLACEHOLDERS, PLAN_SYSTEM, PLAN_SEARCH_NOTE, PLAN_NOSEARCH_NOTE, planSystem, normPlan, planUserMessage, parsePlanReply,
+    dayDate, hasDates, addDays, localDate, localTime, pickDay, toMin, nowIndex, itemKey, compare, diffLabel,
     project, mapUrl, routeUrl, readExif,
     BLOG_SYSTEM, newRecords, blogContent, parseBlogReply, esc, blogHtml, exportHtml,
     tripDate, sortTrips, searchTrips, tripText, PRICES, costOf, usd, newId
