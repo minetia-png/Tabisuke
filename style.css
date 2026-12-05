@@ -36,6 +36,8 @@ main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .chip.on { background: #1d8a7a; border-color: #1d8a7a; color: #fff; }
 .chip.on small { color: #d8f3ee; }
 
+/* 予定の中身: 縦の動きはブラウザに任せ、横にはらう動きは app.js が受けて札を切り替える（#92）。画面の残りの高さまで受ける */
+#planBody { touch-action: pan-y; min-height: 60vh; }
 /* 予定の項目 */
 .items { list-style: none; margin: 0; padding: 0; }
 .item { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px dashed #cfe3de; }

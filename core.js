@@ -7,7 +7,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v11";
+  const APP_VERSION = "crypto_lab_travel-v12";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -563,8 +563,23 @@
   /** 短い id（写真・メモ・旅）。 */
   function newId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
 
+  /** 予定を左右にはらったときの向き（#92）。左へはらう＝次（1）、右へ＝前（-1）、はらっていない＝0。
+   *  予定は縦に動かして読むので、横が 50px 以上で、縦の 1.5 倍より大きいときだけ数える。 */
+  const SWIPE_MIN = 50;
+  function swipeStep(dx, dy) {
+    dx = Number(dx) || 0; dy = Number(dy) || 0;
+    if (Math.abs(dx) < SWIPE_MIN || Math.abs(dx) <= Math.abs(dy) * 1.5) return 0;
+    return dx < 0 ? 1 : -1;
+  }
+  /** 札の並び（id の配列）で、今の札から step だけ進んだ札の id。端は反対の端へ回る（「今日」の左右と同じ）。 */
+  function stepId(ids, on, step) {
+    if (!Array.isArray(ids) || !ids.length) return on;
+    const i = Math.max(0, ids.indexOf(on));
+    return ids[(((i + step) % ids.length) + ids.length) % ids.length];
+  }
+
   const api = {
-    APP_VERSION, parseSwVersion, shortVersion,
+    APP_VERSION, parseSwVersion, shortVersion, SWIPE_MIN, swipeStep, stepId,
     ENDPOINT, PLAN_MAX_TOKENS, BLOG_MAX_TOKENS, MAX_MESSAGE, DEFAULT_MODEL, MODELS, validModel, validKey, buildRequest, readReply, readJsonBlock,
     SEARCH_MAX_USES, SEARCH_USD, WEB_SEARCH_TOOL, searchOn, safeUrl, readSources,
     TRACK_INTERVALS, TRACK_DEFAULT, TRACK_MAX, trackOn, trackMinutes, trackDue, addTrack, trackOfDay, trackTrip,

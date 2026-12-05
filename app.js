@@ -311,7 +311,7 @@
       }).join("") || '<p class="note">このジャンルの予定はありません。</p>';
     }
     if (p && !C.hasDates(p)) h = '<p class="aiSay">🗓️ 旅の日付がまだ決まっていません。下の欄で AI に伝えてください（例: 「12/20 から」）。日付が入ると、その日に「今日」に出ます。</p>' + h;
-    if (p) h += '<p class="note">下の欄から AI に直してもらえます（例: 「2 日目の昼を海鮮に」「温泉をまとめたジャンルを足して」）。</p>';
+    if (p) h += '<p class="note">左右にはらうと、スケジュール・スポット・宿などの札を切り替えられます。</p><p class="note">下の欄から AI に直してもらえます（例: 「2 日目の昼を海鮮に」「温泉をまとめたジャンルを足して」）。</p>';
     $("planBody").innerHTML = say + h;
     $("chatBox").hidden = !t || !t.chat.length;
     $("chatLog").innerHTML = t ? t.chat.map((c) => '<p class="bubble ' + (c.role === "user" ? "me" : "ai") + '">' + esc(c.text) + "</p>" + (c.role === "user" ? "" : sourcesHtml(c.sources))).join("") : "";
@@ -334,6 +334,37 @@
     if (!b) return;
     ui.planGenre = b.dataset.g;
     renderPlan();
+  });
+  // 予定も左右にはらって札（スケジュール・スポット・宿…）を切り替える（#92。「今日」の左右と同じ向き: 左へはらう＝次）。
+  // 予定は縦に動かして読むので、横にはっきりはらったときだけ数える（C.swipeStep）。縦の動きはブラウザに任せる（style.css の touch-action: pan-y）。
+  // マウスは数えない（PC で字を選ぶ動きと重なるため）。PC は札を押すか、札の上で ← → のキー。
+  function movePlan(step) {
+    const p = plan();
+    if (!p || !step) return;
+    ui.planGenre = C.stepId(planChips(p).map((c) => c[0]), ui.planGenre, step);
+    renderPlan();
+    document.getElementById("main").scrollTop = 0;
+    const on = $("planChips").querySelector(".chip.on");
+    if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "center" });
+    const body = $("planBody");
+    if (body.animate) body.animate([{ opacity: 0.2, transform: "translateX(" + step * 24 + "px)" }, { opacity: 1, transform: "none" }], { duration: 180, easing: "ease-out" });
+    return on;
+  }
+  let psw = null;
+  $("planBody").addEventListener("pointerdown", (e) => { psw = e.pointerType === "mouse" ? null : { x: e.clientX, y: e.clientY }; });
+  $("planBody").addEventListener("pointerup", (e) => {
+    if (!psw) return;
+    const step = C.swipeStep(e.clientX - psw.x, e.clientY - psw.y);
+    psw = null;
+    movePlan(step);
+  });
+  $("planBody").addEventListener("pointercancel", () => { psw = null; });
+  $("planChips").addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const on = movePlan(step);
+    if (on) on.focus();
   });
 
   // 地図の図（点と線だけ）。plan は予定の場所、act は実際の位置（記録・着いた）
