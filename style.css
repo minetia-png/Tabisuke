@@ -2,6 +2,10 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
+/* ページ全体は動かさない（動くのは main だけ）。前は、中身の端で上へはらうと、その動きがページへ伝わってページごと動き、
+   下のタブの下に大きな空きが出た（#97）。高さは画面の今の高さ（100dvh。知らないブラウザは上の 100%）に合わせる */
+html, body { overflow: hidden; overscroll-behavior: none; }
+body { height: 100dvh; }
 body { font-family: system-ui, -apple-system, sans-serif; color: #1f2d2b; background: #f4fbf9; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); -webkit-text-size-adjust: 100%; }
 button { font: inherit; padding: 8px 12px; border: 1px solid #b9d6d0; border-radius: 10px; background: #fff; color: inherit; cursor: pointer; min-height: 44px; min-width: 44px; }
 button[type="submit"] { background: #1d8a7a; border-color: #1d8a7a; color: #fff; font-weight: 700; }
@@ -26,7 +30,8 @@ h3 small { color: #5b6f6c; font-weight: 400; margin-left: 6px; }
 .iconBtn { font-size: 20px; padding: 4px 10px; }
 
 /* 中身（ここだけが縦に動く） */
-main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+/* 横には動かさない（#97。横にはみ出す物があっても、画面が右へずれないように）。端まで動かしても、その動きをページへ伝えない */
+main { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .view { padding: 10px 12px 24px; max-width: 760px; margin: 0 auto; }
 
 /* 札（ジャンル・日） */
@@ -36,8 +41,10 @@ main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .chip.on { background: #1d8a7a; border-color: #1d8a7a; color: #fff; }
 .chip.on small { color: #d8f3ee; }
 
-/* 予定の中身: 縦の動きはブラウザに任せ、横にはらう動きは app.js が受けて札を切り替える（#92）。画面の残りの高さまで受ける */
-#planBody { touch-action: pan-y; min-height: 60vh; }
+/* 予定の中身: 縦の動きはブラウザに任せ、横にはらう動きは app.js が受けて札を切り替える（#92・#97）。画面の残りの高さまで受ける。
+   長い英数字（URL など）は折り返して、横にはみ出さない（#97） */
+#planBody, #chatBox { touch-action: pan-y; }
+#planBody { min-height: 60vh; overflow-wrap: anywhere; }
 /* 予定の項目 */
 .items { list-style: none; margin: 0; padding: 0; }
 .item { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px dashed #cfe3de; }

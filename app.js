@@ -449,22 +449,34 @@
     if (!p || !step) return;
     ui.planGenre = C.stepId(planChips(p).map((c) => c[0]), ui.planGenre, step);
     renderPlan();
-    document.getElementById("main").scrollTop = 0;
-    const on = $("planChips").querySelector(".chip.on");
-    if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "center" });
+    const main = document.getElementById("main");
+    main.scrollTop = 0;
+    main.scrollLeft = 0;
+    // 選んだ札は、札の並びの中だけを動かして真ん中へ寄せる（#97）。前は scrollIntoView を使い、端の札（名物・メモ）を真ん中へ寄せようとして
+    // 中身の枠（main）ごと横へ動かし、画面が右へずれて半分消えていた
+    const chips = $("planChips"), on = chips.querySelector(".chip.on");
+    if (on) chips.scrollLeft = Math.max(0, on.offsetLeft - chips.offsetLeft - (chips.clientWidth - on.offsetWidth) / 2);
     const body = $("planBody");
     if (body.animate) body.animate([{ opacity: 0.2, transform: "translateX(" + step * 24 + "px)" }, { opacity: 1, transform: "none" }], { duration: 180, easing: "ease-out" });
     return on;
   }
+  // 指の動きは touch のイベントで数える（#97）。前は pointer のイベントで、少しでも縦に動き出すとブラウザが縦の動きと決めて pointercancel を出し、
+  // はらいが数えられないことがあった。touchend は縦に動いたあとも届くので、終わりの位置で横か縦かを C.swipeStep が決める。
+  // 受けるのは中身の枠（main）全体（予定のタブの間だけ）。前は予定の中身（#planBody）だけで、やりとりの欄や下の空いた所から始めると効かなかった。
+  // 札の並び（横に動く）から始めた指は数えない。2 本以上の指も数えない
   let psw = null;
-  $("planBody").addEventListener("pointerdown", (e) => { psw = e.pointerType === "mouse" ? null : { x: e.clientX, y: e.clientY }; });
-  $("planBody").addEventListener("pointerup", (e) => {
-    if (!psw) return;
-    const step = C.swipeStep(e.clientX - psw.x, e.clientY - psw.y);
+  $("main").addEventListener("touchstart", (e) => {
+    const t = e.touches[0];
+    psw = ui.tab === "plan" && e.touches.length === 1 && !e.target.closest(".chips, #aiFloat") ? { x: t.clientX, y: t.clientY } : null;
+  }, { passive: true });
+  $("main").addEventListener("touchend", (e) => {
+    const t = e.changedTouches[0];
+    if (!psw || !t || e.touches.length) { if (!e.touches.length) psw = null; return; }
+    const step = C.swipeStep(t.clientX - psw.x, t.clientY - psw.y);
     psw = null;
-    movePlan(step);
-  });
-  $("planBody").addEventListener("pointercancel", () => { psw = null; });
+    if (ui.tab === "plan") movePlan(step);
+  }, { passive: true });
+  $("main").addEventListener("touchcancel", () => { psw = null; }, { passive: true });
 
   // 予定を Markdown で書き出す（#96）。共有できる端末（iPhone など）は共有の画面を出し、メールなどに添付できる。できなければダウンロード。
   // 「コピー」はメールの本文に貼る用。送り先へは、この端末の共有・メールのアプリを通して利用者が送る（このページからは送らない）
