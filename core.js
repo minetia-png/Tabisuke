@@ -7,7 +7,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v15";
+  const APP_VERSION = "crypto_lab_travel-v16";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -556,6 +556,64 @@
       "\n</body></html>\n";
   }
 
+  // ---- 予定を Markdown に書き出す（#96）----
+  // メールの本文に貼っても、.md のファイルとして添付しても読めるように、表は使わず見出しと箇条書きだけにする。
+  // 入れるのは予定（日・項目・名物・メモ）だけ。AI とのやりとり・今日のメモ・写真・足あと・実際の時刻は入れない。
+  /** 1 行の文に（改行と続く空白を 1 つの空白に）。行頭が Markdown の記号に読まれないよう、# > は前に \ を付ける。 */
+  function mdLine(s) {
+    return String(s == null ? "" : s).replace(/\s+/g, " ").trim().replace(/^([#>])/, "\\$1");
+  }
+  /** 「2026-11-20（金）」の形。日付が無ければ ""。 */
+  function mdDate(d) {
+    if (!d) return "";
+    const [y, m, dd] = d.split("-").map(Number);
+    return d + "（" + "日月火水木金土"[new Date(Date.UTC(y, m - 1, dd)).getUTCDay()] + "）";
+  }
+  /** 予定を Markdown の文に。o.today（YYYY-MM-DD）は末尾の「書き出した日」。 */
+  function planMarkdown(plan, o) {
+    const p = plan && typeof plan === "object" ? plan : normPlan({});
+    const out = ["# " + mdLine(p.title || "旅の予定")];
+    const days = Array.isArray(p.days) ? p.days : [];
+    const first = days.length ? dayDate(p, 0) : "", last = days.length ? dayDate(p, days.length - 1) : "";
+    const head = [];
+    if (first) head.push("🗓️ " + mdDate(first) + (last && last !== first ? " 〜 " + mdDate(last) : ""));
+    if (days.length) head.push(days.length + " 日");
+    if (head.length) out.push("", head.join("・"));
+    days.forEach((d, i) => {
+      const date = dayDate(p, i);
+      out.push("", "## " + mdLine(d.label || (i + 1) + " 日目") + (date ? "（" + mdDate(date) + "）" : ""), "");
+      if (!d.items.length) out.push("（予定なし）");
+      for (const it of d.items) {
+        const time = (it.time || "--:--") + (it.end ? "〜" + it.end : "");
+        out.push("- **" + time + "** " + kindIcon(it.kind, p) + " " + mdLine(it.title));
+        const sub = [];
+        if (it.place) sub.push("📍 " + mdLine(it.place) + "（[地図](" + mapUrl(it) + ")）");
+        if (it.hours) sub.push("🕘 " + mdLine(it.hours));
+        if (it.price) sub.push("💴 " + mdLine(it.price));
+        if (it.note) sub.push("📝 " + mdLine(it.note));
+        for (const s of sub) out.push("    - " + s);
+        if (it.options && it.options.length) {
+          out.push("    - 候補:");
+          for (const c of it.options) out.push("        - **" + mdLine(c.name) + "**" + (c.note ? " " + mdLine(c.note) : ""));
+        }
+      }
+    });
+    if (p.specialties && p.specialties.length) {
+      out.push("", "## 🍱 名物", "");
+      for (const s of p.specialties) out.push("- **" + mdLine(s.name) + "**" + (s.note ? " " + mdLine(s.note) : ""));
+    }
+    if (p.notes && p.notes.length) {
+      out.push("", "## 📝 メモ", "");
+      for (const n of p.notes) out.push("- " + mdLine(n));
+    }
+    out.push("", "---", "", "たびすけで作った予定" + (o && o.today ? "（" + o.today + " に書き出した）" : "") + "。営業時間・値段は変わることがあります。");
+    return out.join("\n") + "\n";
+  }
+  /** 書き出すファイルの名前。旅の題から、ファイル名に使えない字と空白を _ に。 */
+  function planFileName(title) {
+    return (String(title || "").replace(/[\\/:*?"<>|\s]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40) || "travel") + "_予定.md";
+  }
+
   // ---- 旅の記録の並べ方と探し方 ----
   /** 旅の日付（並べる鍵）。予定の最初の日か、作った日。 */
   function tripDate(t) { return (t.plan && (dayDate(t.plan, 0))) || localDate(t.createdAt || 0); }
@@ -658,7 +716,7 @@
     KINDS, GENRES, RESERVED_IDS, normGenres, planKinds, planGenres, kindLabel, kindIcon, PLACEHOLDERS, PLAN_SYSTEM, PLAN_SEARCH_NOTE, PLAN_NOSEARCH_NOTE, planSystem, normPlan, planUserMessage, parsePlanReply,
     dayDate, hasDates, addDays, localDate, localTime, pickDay, toMin, nowIndex, itemKey, compare, diffLabel,
     project, mapUrl, routeUrl, readExif,
-    BLOG_SYSTEM, newRecords, blogContent, parseBlogReply, esc, blogHtml, exportHtml,
+    BLOG_SYSTEM, newRecords, blogContent, parseBlogReply, esc, blogHtml, exportHtml, mdLine, planMarkdown, planFileName,
     tripDate, sortTrips, searchTrips, tripText, PRICES, costOf, usd, newId
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

@@ -370,6 +370,10 @@
       }).join("") || '<p class="note">このジャンルの予定はありません。</p>';
     }
     if (p && !C.hasDates(p)) h = '<p class="aiSay">🗓️ 旅の日付がまだ決まっていません。下の欄で AI に伝えてください（例: 「12/20 から」）。日付が入ると、その日に「今日」に出ます。</p>' + h;
+    // 予定を Markdown で書き出す（#96）。どの札でも、予定の全部（日・項目・名物・メモ）を出す
+    if (p) h += '<div class="mdOut"><div class="row"><button type="button" data-md="file">📤 Markdown で書き出す</button>' +
+      '<button type="button" data-md="copy">📋 文をコピー</button></div>' +
+      '<p class="note" id="mdMsg" role="status">' + "予定の全部を Markdown（.md）にします。ファイルはメールに添付でき、コピーした文はメールの本文に貼れます。やりとり・メモ・写真は入れません。" + "</p></div>";
     if (p) h += '<p class="note">左右にはらうと、スケジュール・スポット・宿などの札を切り替えられます。</p><p class="note">下の欄から AI に直してもらえます（例: 「2 日目の昼を海鮮に」「温泉をまとめたジャンルを足して」）。別の旅は、上の ＋ で新しい旅を作ってから頼むと、予定とやりとりが旅ごとに分かれます。</p>';
     $("planBody").innerHTML = say + h;
     $("chatBox").hidden = !t || (!t.chat.length && !mine);
@@ -461,6 +465,50 @@
     movePlan(step);
   });
   $("planBody").addEventListener("pointercancel", () => { psw = null; });
+
+  // 予定を Markdown で書き出す（#96）。共有できる端末（iPhone など）は共有の画面を出し、メールなどに添付できる。できなければダウンロード。
+  // 「コピー」はメールの本文に貼る用。送り先へは、この端末の共有・メールのアプリを通して利用者が送る（このページからは送らない）
+  $("planBody").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-md]");
+    const t = trip(), p = plan();
+    if (!b || !t || !p) return;
+    const msg = $("mdMsg");
+    const say = (s) => { if (msg) msg.textContent = s; };
+    const text = C.planMarkdown(p, { today: C.localDate(Date.now()) });
+    if (b.dataset.md === "copy") {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
+        else {
+          const ta = document.createElement("textarea");
+          ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+          document.body.appendChild(ta); ta.select();
+          const ok = document.execCommand("copy");
+          ta.remove();
+          if (!ok) throw new Error("この端末ではコピーできませんでした");
+        }
+        say("📋 コピーしました。メールの本文などに貼れます");
+      } catch (err) { say("コピーできませんでした: " + ((err && err.message) || err)); }
+      return;
+    }
+    const name = C.planFileName(p.title || t.title);
+    try {
+      // .md を共有の画面で受けない端末もあるので、だめなら同じ名前の text/plain で試す
+      for (const type of ["text/markdown", "text/plain"]) {
+        const file = new File([text], name, { type });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          try { await navigator.share({ files: [file], title: p.title }); say("📤 共有の画面を出しました"); return; }
+          catch (err) { if (err && err.name === "AbortError") { say("やめました"); return; } break; }
+        }
+      }
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+      say("📥 " + name + " を保存しました。メールに添付して送れます");
+    } catch (err) { say("書き出せませんでした: " + ((err && err.message) || err)); }
+  });
   $("planChips").addEventListener("keydown", (e) => {
     const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
     if (!step) return;
