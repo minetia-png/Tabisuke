@@ -7,7 +7,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v22";
+  const APP_VERSION = "crypto_lab_travel-v23";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -330,6 +330,7 @@
     "- レンタカーは kind move の項目にし、options に「貸出の場所・返却の場所・借りる時間」の組み合わせごとの案を挙げる（mode は car、name に会社とプラン、from に貸出の場所、to に返却の場所、depart・arrive に貸出・返却の時刻、minutes に借りる分、price に料金。乗り捨ての料金は price に含める）。",
     "- 画面で同じジャンルの項目を表にして比べるので、値段（price）は「1,200 円」「1 泊 15,000 円」「無料」のように円の金額で書く（分かる範囲で。候補の price も同じ）。",
     "- 時刻は 24 時間の HH:MM。各日の items は時刻の順。lat・lng は分かる範囲のおおよそ（分からなければ省く）。",
+    "- 値の無い欄（空の文字・空の配列・null）は書かずに省く（返事が短くなり、早く届く）。今の予定も空の欄を省いて渡すので、無い欄は空として読む。中身のある欄は省かない。",
     "- 営業時間・値段は変わることがあるので、確かでないものは note に「要確認」と書く。",
     "- genres は、決まった種類（交通・スポット・ごはん・おやつ・お風呂・イベント・宿・そのほか）とは別に、まとめて見たほうがよい塊（例: お土産・美術館・体験）があるときに足すジャンル。お風呂・温泉とイベントは決まった種類（bath・event）を使い、genres には足さない。利用者に頼まれたとき、または同じ塊の項目が 3 つ以上あるときだけ足し、その項目の kind にその id を使う。id は英小文字で始まる英数字と _（20 字まで。move・spot・meal・snack・bath・event・hotel・other・all・map・more・compare は使わない）、name は 6 字くらいまでの日本語、icon は絵文字 1 つ。8 つまで。要らなければ genres は空の配列。今の予定にある genres は、利用者が消してと書かない限り残す。",
     "- 旅の日付（startDate・date）は、利用者がメモかやりとりで書いた日付だけを使う（「来週の土曜」などは、メッセージの「今日の日付」から数える）。書かれていなければ、今日などの日付を作らずに startDate と date を空にし、返事の一言で「旅はいつからですか？（例: 12/20 から 2 泊）」のように日付を聞く（#70）。日付が分かったら startDate に入れる。",
@@ -432,6 +433,22 @@
     };
   }
 
+  /** 空の欄（""・null・空の並び・空の箱）を外した写し（#100 の 2 つ目の頼み）。予定の項目は空の欄が多いので、AI へ送る文が短くなる
+      （送る分の費用と、読み込む時間が減る）。中身のある欄は変えないので、AI が見る予定は同じ。0・false は残す。 */
+  function compactJson(v) {
+    // 並びの中の箱は、空になっても残す（日の並びがずれて「2 日目」が変わらないように）
+    if (Array.isArray(v)) return v.map(compactJson).filter((x) => x !== "" && x !== null && x !== undefined);
+    if (v && typeof v === "object") {
+      const out = {};
+      for (const k of Object.keys(v)) { const x = compactJson(v[k]); if (!isEmptyJson(x)) out[k] = x; }
+      return out;
+    }
+    return v;
+  }
+  function isEmptyJson(x) {
+    return x === "" || x === null || x === undefined || (Array.isArray(x) && !x.length) || (typeof x === "object" && !Array.isArray(x) && !Object.keys(x).length);
+  }
+
   /** 予定を作る・直すときに送る文。今日の日付（あれば。「来週」などを日付にするため。#70）、今の予定（無ければ「まだ無い」）と、最近のやりとりと、今のメッセージ。 */
   function planUserMessage(plan, chat, message, today) {
     // ほかの予定のやりとりは送らない（#95）
@@ -439,7 +456,7 @@
     return [
       today ? "## 今日の日付\n" + today + "（「来週」などを日付にするときだけ使う。旅の日付ではない）" : "",
       "## 今の予定",
-      plan && plan.days && plan.days.length ? "```json\n" + JSON.stringify(plan) + "\n```" : "（まだ無い。下のメッセージから新しく作る）",
+      plan && plan.days && plan.days.length ? "```json\n" + JSON.stringify(compactJson(plan)) + "\n```" : "（まだ無い。下のメッセージから新しく作る）",
       recent ? "## 最近のやりとり\n" + recent : "",
       "## 利用者のメッセージ",
       message
@@ -1106,7 +1123,7 @@
     MAX_CONTINUE, CONTINUE_PROMPT, CUT_MESSAGE, PLAN_CUT_HINT, BLOG_CUT_HINT, continueMessages, joinContinuation,
     SEARCH_MAX_USES, SEARCH_USD, WEB_SEARCH_TOOL, searchOn, safeUrl, readSources,
     TRACK_INTERVALS, TRACK_DEFAULT, TRACK_MAX, trackOn, trackMinutes, trackDue, addTrack, trackOfDay, trackTrip,
-    KINDS, GENRES, RESERVED_IDS, normGenres, planKinds, planGenres, kindLabel, kindIcon, PLACEHOLDERS, PLAN_SYSTEM, PLAN_SEARCH_NOTE, PLAN_NOSEARCH_NOTE, planSystem, normPlan, planUserMessage, parsePlanReply,
+    KINDS, GENRES, RESERVED_IDS, normGenres, planKinds, planGenres, kindLabel, kindIcon, PLACEHOLDERS, PLAN_SYSTEM, PLAN_SEARCH_NOTE, PLAN_NOSEARCH_NOTE, planSystem, normPlan, compactJson, planUserMessage, parsePlanReply,
     dayDate, hasDates, addDays, localDate, localTime, pickDay, toMin, nowIndex, itemKey, compare, diffLabel,
     project, mapUrl, routeUrl, readExif,
     BLOG_SYSTEM, newRecords, blogContent, parseBlogReply, esc, blogHtml, exportHtml, mdLine, planMarkdown, planFileName, priceYen, compareCols, yenText,
