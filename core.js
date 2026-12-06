@@ -7,7 +7,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v19";
+  const APP_VERSION = "crypto_lab_travel-v20";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -233,12 +233,16 @@
     "JSON の形:",
     '{"title":"旅のタイトル","startDate":"YYYY-MM-DD か空","genres":[{"id":"gift","name":"お土産","icon":"🎁"}],"days":[{"date":"YYYY-MM-DD か空","label":"1 日目 京都","items":[',
     '{"time":"HH:MM","end":"HH:MM か空","kind":"move|spot|meal|snack|bath|event|hotel|other か genres の id","title":"名前","place":"地図で探せる場所の名前","lat":35.0,"lng":135.7,',
-    '"hours":"営業時間","price":"目安の値段","note":"ひとこと・名物・注意","options":[{"name":"候補","price":"目安の値段（分かれば）","note":"ひとこと"}]}]}],',
+    '"hours":"営業時間","openDays":"営業日・定休日","price":"目安の値段","note":"ひとこと・名物・注意","shows":[{"time":"HH:MM","name":"ショー・パレード"}],',
+    '"options":[{"name":"候補","mode":"train|shinkansen|bus|plane|ship|car|taxi|walk|bike か空","from":"乗る所・貸出の場所","to":"降りる所・返却の場所","depart":"HH:MM","arrive":"HH:MM","minutes":80,',
+    '"price":"目安の値段","hours":"営業時間","openDays":"営業日・定休日","timetable":["HH:MM"],"note":"ひとこと"}]}]}],',
     '"specialties":[{"name":"名物","note":"どこで食べられるか"}],"notes":["持ち物や予約などのメモ"]}',
     "決まり:",
     "- 利用者のメモ（タイトル・日数・行きたい所・ホテル・交通など）に無い所は、あなたが補う。朝・昼・晩のごはんは kind meal にし、候補を options に 2〜3 つ挙げる。おやつは kind snack。",
     "- 銭湯・スーパー銭湯・日帰り温泉は kind bath（入浴料を price、営業時間を hours に。宿の大浴場は宿の項目の note に書く）。祭り・花火・ライブ・展示・季節の催し・朝市など、日や期間の決まった催しは kind event（開催の期間か時間を hours に、入場料を price に）。",
-    "- 観光スポットには営業時間（hours）を、交通（kind move）には乗り物・乗る駅・降りる駅・かかる時間を note に書く。ホテルは kind hotel。",
+    "- 観光スポットには営業時間（hours）と営業日・定休日（openDays。例: 「水曜休み」「年中無休」「土日祝のみ」）を書く。テーマパーク・動物園・水族館などでショー・パレードがあれば、その日の時刻と名前を shows に書く（12 まで）。ホテルは kind hotel。",
+    "- 交通（kind move）は、項目の title に区間（例: 「京都 → 東京」）を書き、options に移動の案を 2〜4 つ挙げる（電車・新幹線・バス・飛行機・船など。mode に乗り物、from・to に乗る所・降りる所、depart・arrive に出発・到着の時刻、minutes にかかる分、price に料金）。予定で使う案を 1 つ目にし、項目の time・price もその案に合わせる。各案の timetable には、その区間で予定の時刻の前後に出る便の出発の時刻を 10 本まで（分からなければ空の配列）。歩いてすぐの移動は options を付けない。",
+    "- レンタカーは kind move の項目にし、options に「貸出の場所・返却の場所・借りる時間」の組み合わせごとの案を挙げる（mode は car、name に会社とプラン、from に貸出の場所、to に返却の場所、depart・arrive に貸出・返却の時刻、minutes に借りる分、price に料金。乗り捨ての料金は price に含める）。",
     "- 画面で同じジャンルの項目を表にして比べるので、値段（price）は「1,200 円」「1 泊 15,000 円」「無料」のように円の金額で書く（分かる範囲で。候補の price も同じ）。",
     "- 時刻は 24 時間の HH:MM。各日の items は時刻の順。lat・lng は分かる範囲のおおよそ（分からなければ省く）。",
     "- 営業時間・値段は変わることがあるので、確かでないものは note に「要確認」と書く。",
@@ -268,6 +272,43 @@
   }
   function ymd(x) { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str(x, 10)); return m ? m[0] : ""; }
 
+  // 交通の案の乗り物（#98）。car はレンタカー（from＝貸出の場所、to＝返却の場所、minutes＝借りる時間）
+  const MODES = [
+    ["train", "電車", "🚃"], ["shinkansen", "新幹線", "🚄"], ["bus", "バス", "🚌"], ["plane", "飛行機", "✈️"], ["ship", "船", "⛴️"],
+    ["car", "レンタカー", "🚗"], ["taxi", "タクシー", "🚕"], ["walk", "歩き", "🚶"], ["bike", "自転車", "🚲"]
+  ];
+  function modeOf(id) { return MODES.find((m) => m[0] === id) || null; }
+  /** 乗り物の「🚃 電車」。分からなければ ""。 */
+  function modeLabel(id) { const m = modeOf(id); return m ? m[2] + " " + m[1] : ""; }
+  /** 候補を 1 つそろえる。交通の案では mode・from・to・depart・arrive・minutes・timetable を使う。 */
+  function normOption(o) {
+    o = o && typeof o === "object" ? o : {};
+    const mode = typeof o.mode === "string" && modeOf(o.mode.trim().toLowerCase()) ? o.mode.trim().toLowerCase() : "";
+    const min = num(o.minutes);
+    const tt = (Array.isArray(o.timetable) ? o.timetable : []).map(hhmm).filter(Boolean);
+    return {
+      name: str(o.name, 120), price: str(o.price, 80), note: str(o.note, 300),
+      mode, from: str(o.from, 120), to: str(o.to, 120), depart: hhmm(o.depart), arrive: hhmm(o.arrive),
+      minutes: min !== null && min > 0 && min < 60 * 24 * 31 ? Math.round(min) : null,
+      hours: str(o.hours, 120), openDays: str(o.openDays, 120),
+      timetable: [...new Set(tt)].sort((a, b) => toMin(a) - toMin(b)).slice(0, 30)
+    };
+  }
+  /** 案のかかる分（借りる分）。minutes が無ければ出発と到着の時刻から（日をまたげば 24 時間を足す）。分からなければ null。 */
+  function optMinutes(o) {
+    if (o && o.minutes) return o.minutes;
+    if (!o || !o.depart || !o.arrive) return null;
+    const d = toMin(o.arrive) - toMin(o.depart);
+    return d > 0 ? d : d + 1440;
+  }
+  /** 分を「1 時間 20 分」「45 分」「2 日 3 時間」に。 */
+  function durText(m) {
+    if (m === null || m === undefined || !isFinite(m) || m <= 0) return "";
+    m = Math.round(m);
+    const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mi = m % 60;
+    return [d ? d + " 日" : "", h ? h + " 時間" : "", mi ? mi + " 分" : ""].filter(Boolean).join(" ");
+  }
+
   /** AI の予定を、画面で使う形にそろえる。変な値は捨てる。 */
   function normPlan(p) {
     p = p && typeof p === "object" ? p : {};
@@ -285,8 +326,11 @@
           title: str(it.title, 120) || "（名前なし）", place: str(it.place, 160),
           lat: ok ? lat : null, lng: ok ? lng : null,
           hours: str(it.hours, 120), price: str(it.price, 80), note: str(it.note, 600),
-          // 候補の値段（price）は #98 で足した。前の予定の候補には無い（"" になる）
-          options: (Array.isArray(it.options) ? it.options : []).slice(0, 6).map((o) => ({ name: str(o && o.name, 120), price: str(o && o.price, 80), note: str(o && o.note, 300) })).filter((o) => o.name)
+          // 営業日・定休日とショーの時刻（#98 の 2 つ目の頼み）。前の予定には無い（"" と空の並び）
+          openDays: str(it.openDays, 120),
+          shows: (Array.isArray(it.shows) ? it.shows : []).slice(0, 12).map((s) => ({ time: hhmm(s && s.time), name: str(s && s.name, 80) })).filter((s) => s.name).sort((a, b) => toMin(a.time) - toMin(b.time)),
+          // 候補。値段（price）と、交通・レンタカーの比べる中身（mode・from・to・depart・arrive・minutes・timetable）・営業時間と営業日は #98 で足した
+          options: (Array.isArray(it.options) ? it.options : []).slice(0, 6).map(normOption).filter((o) => o.name)
         };
       });
       items.sort((a, b) => toMin(a.time) - toMin(b.time));
@@ -591,20 +635,7 @@
       const date = dayDate(p, i);
       out.push("", "## " + mdLine(d.label || (i + 1) + " 日目") + (date ? "（" + mdDate(date) + "）" : ""), "");
       if (!d.items.length) out.push("（予定なし）");
-      for (const it of d.items) {
-        const time = (it.time || "--:--") + (it.end ? "〜" + it.end : "");
-        out.push("- **" + time + "** " + kindIcon(it.kind, p) + " " + mdLine(it.title));
-        const sub = [];
-        if (it.place) sub.push("📍 " + mdLine(it.place) + "（[地図](" + mapUrl(it) + ")）");
-        if (it.hours) sub.push("🕘 " + mdLine(it.hours));
-        if (it.price) sub.push("💴 " + mdLine(it.price));
-        if (it.note) sub.push("📝 " + mdLine(it.note));
-        for (const s of sub) out.push("    - " + s);
-        if (it.options && it.options.length) {
-          out.push("    - 候補:");
-          for (const c of it.options) out.push("        - **" + mdLine(c.name) + "**" + (c.price ? " 💴 " + mdLine(c.price) : "") + (c.note ? " " + mdLine(c.note) : ""));
-        }
-      }
+      for (const it of d.items) out.push(...mdItem(it, p));
     });
     if (p.specialties && p.specialties.length) {
       out.push("", "## 🍱 名物", "");
@@ -614,12 +645,69 @@
       out.push("", "## 📝 メモ", "");
       for (const n of p.notes) out.push("- " + mdLine(n));
     }
-    out.push("", "---", "", "たびすけで作った予定" + (o && o.today ? "（" + o.today + " に書き出した）" : "") + "。営業時間・値段は変わることがあります。");
+    out.push(...mdFoot(o));
     return out.join("\n") + "\n";
   }
-  /** 書き出すファイルの名前。旅の題から、ファイル名に使えない字と空白を _ に。 */
-  function planFileName(title) {
-    return (String(title || "").replace(/[\\/:*?"<>|\s]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40) || "travel") + "_予定.md";
+  /** 書き出すファイルの名前。旅の題から、ファイル名に使えない字と空白を _ に。suffix は「予定」（既定）・「交通」・「交通_比較」など。 */
+  function planFileName(title, suffix) {
+    const safe = (s) => String(s || "").replace(/[\\/:*?"<>|\s]+/g, "_").replace(/^_+|_+$/g, "");
+    return (safe(title).slice(0, 40) || "travel") + "_" + (safe(suffix).slice(0, 30) || "予定") + ".md";
+  }
+  /** 候補（交通の案）の中身を短い文の並びに。画面と Markdown で同じ文を使う（#98）。 */
+  function optParts(o) {
+    const out = [];
+    const car = o.mode === "car";
+    if (o.mode) out.push(modeLabel(o.mode));
+    const at = (place, time) => [place, time].filter(Boolean).join(" ");
+    if (o.from || o.to) out.push(car ? "貸出 " + at(o.from, o.depart) + " → 返却 " + at(o.to, o.arrive) : at(o.from, o.depart) + " → " + at(o.to, o.arrive));
+    else if (o.depart || o.arrive) out.push((o.depart || "--:--") + " → " + (o.arrive || "--:--"));
+    const m = durText(optMinutes(o));
+    if (m) out.push((car ? "借りる " : "所要 ") + m);
+    if (o.price) out.push("💴 " + o.price);
+    if (o.hours) out.push("🕘 " + o.hours);
+    if (o.openDays) out.push("📅 " + o.openDays);
+    return out;
+  }
+  /** 予定の 1 つの項目を Markdown の行に（予定の書き出し・ジャンルの書き出しで同じ形）。 */
+  function mdItem(it, p) {
+    const out = [];
+    const time = (it.time || "--:--") + (it.end ? "〜" + it.end : "");
+    out.push("- **" + time + "** " + kindIcon(it.kind, p) + " " + mdLine(it.title));
+    const sub = [];
+    if (it.place) sub.push("📍 " + mdLine(it.place) + "（[地図](" + mapUrl(it) + ")）");
+    if (it.hours) sub.push("🕘 " + mdLine(it.hours));
+    if (it.openDays) sub.push("📅 " + mdLine(it.openDays));
+    if (it.price) sub.push("💴 " + mdLine(it.price));
+    if (it.shows && it.shows.length) sub.push("🎭 ショー: " + it.shows.map((s) => mdLine((s.time ? s.time + " " : "") + s.name)).join("、"));
+    if (it.note) sub.push("📝 " + mdLine(it.note));
+    for (const s of sub) out.push("    - " + s);
+    if (it.options && it.options.length) {
+      out.push("    - " + (it.kind === "move" ? "移動の案:" : "候補:"));
+      for (const c of it.options) {
+        const parts = optParts(c).map(mdLine);
+        out.push("        - **" + mdLine(c.name) + "**" + (parts.length ? " " + parts.join("・") : "") + (c.note ? " " + mdLine(c.note) : ""));
+        if (c.timetable && c.timetable.length) out.push("            - 🕘 時刻表: " + c.timetable.join(" "));
+      }
+    }
+    return out;
+  }
+  function mdFoot(o, what) {
+    return ["", "---", "", "たびすけで作った" + (what || "予定") + (o && o.today ? "（" + o.today + " に書き出した）" : "") + "。営業時間・値段・時刻は変わることがあります。"];
+  }
+  /** 1 つのジャンル（交通・宿など）の項目だけを Markdown に（#98）。日ごとの見出しと箇条書き。 */
+  function genreMarkdown(plan, kind, o) {
+    const p = plan && typeof plan === "object" ? plan : normPlan({});
+    const out = ["# " + mdLine(p.title || "旅の予定") + " — " + kindLabel(kind, p)];
+    let n = 0;
+    (p.days || []).forEach((d, i) => {
+      const items = d.items.filter((it) => it.kind === kind);
+      if (!items.length) return;
+      const date = dayDate(p, i);
+      out.push("", "## " + mdLine(d.label || (i + 1) + " 日目") + (date ? "（" + mdDate(date) + "）" : ""), "");
+      for (const it of items) { out.push(...mdItem(it, p)); n++; }
+    });
+    if (!n) out.push("", "（このジャンルの予定はありません）");
+    return [...out, ...mdFoot(o, kindLabel(kind, p).replace(/^\S+ /, "") + "の一覧")].join("\n") + "\n";
   }
 
   // ---- 比較の表（#98）----
@@ -638,24 +726,143 @@
   }
   /** 比べる列。そのジャンルの項目を全部の日から集める。sort は "time"（日時の順。既定）か "price"（安い順。値段の分からない物は後ろ）。
       返すのは { cols: [{ day, dayLabel, date, item, yen, optYen }], cheapest: いちばん安い列の番号の並び（2 つ以上が値段を持つときだけ） } */
+  /** 項目の値段（円）。項目に値段が無く候補にあれば、候補のいちばん安い値段。読めなければ null。 */
+  function itemYen(it) {
+    const own = priceYen(it && it.price);
+    if (own !== null) return own;
+    const opt = ((it && it.options) || []).map((o) => priceYen(o.price)).filter((y) => y !== null);
+    return opt.length ? Math.min(...opt) : null;
+  }
+  /** 並べ方（#98）: time 日時の順（既定）・price 安い順・fast 早い順（かかる時間の短い順）・place 場所ごと。値の無い物は後ろ。 */
+  const CMP_SORTS = [["time", "🕘 日時の順"], ["price", "💴 安い順"], ["fast", "⏱️ 早い順"], ["place", "📍 場所ごと"]];
+  function sortSafe(s) { return CMP_SORTS.some((x) => x[0] === s) ? s : "time"; }
+  const nullLast = (a, b) => (a === null) - (b === null) || (a || 0) - (b || 0);
+  /** いちばん小さい値の番号の並び。値のある物が 2 つ以上で、全部が同じでないときだけ。 */
+  function bestOf(vals) {
+    const ok = vals.filter((v) => v !== null && v !== undefined);
+    if (ok.length < 2) return [];
+    const min = Math.min(...ok);
+    if (ok.every((v) => v === min)) return [];
+    return vals.map((v, k) => (v === min ? k : -1)).filter((k) => k >= 0);
+  }
+  /** 比べる列。そのジャンルの項目を全部の日から集める。sort は CMP_SORTS の id。
+      返すのは { cols: [{ day, dayLabel, date, item, yen, minutes }], cheapest, fastest: いちばん安い・早い列の番号の並び } */
   function compareCols(plan, kind, sort) {
     const cols = [];
     const days = plan && Array.isArray(plan.days) ? plan.days : [];
     days.forEach((d, i) => {
       for (const it of d.items || []) {
         if (it.kind !== kind) continue;
-        const own = priceYen(it.price);
-        const optYen = (it.options || []).map((o) => priceYen(o.price));
-        // 項目に値段が無く候補にあれば、候補のいちばん安い値段で比べる
-        const opt = optYen.filter((y) => y !== null);
-        cols.push({ day: i, dayLabel: d.label, date: dayDate(plan, i), item: it, yen: own !== null ? own : opt.length ? Math.min(...opt) : null, optYen });
+        // かかる時間: 項目の時刻と終わりの時刻から。無ければ 1 つ目の案（予定で使う案）から
+        const span = it.time && it.end ? (toMin(it.end) - toMin(it.time) + 1440) % 1440 || null : null;
+        cols.push({ day: i, dayLabel: d.label, date: dayDate(plan, i), item: it, yen: itemYen(it), minutes: span || (it.options && it.options[0] ? optMinutes(it.options[0]) : null) });
       }
     });
-    if (sort === "price") cols.sort((a, b) => (a.yen === null) - (b.yen === null) || (a.yen || 0) - (b.yen || 0) || a.day - b.day || toMin(a.item.time) - toMin(b.item.time));
-    const priced = cols.filter((c) => c.yen !== null);
-    const min = priced.length >= 2 ? Math.min(...priced.map((c) => c.yen)) : null;
-    const cheapest = min === null || priced.every((c) => c.yen === min) ? [] : cols.map((c, k) => (c.yen === min ? k : -1)).filter((k) => k >= 0);
-    return { cols, cheapest };
+    const byTime = (a, b) => a.day - b.day || toMin(a.item.time) - toMin(b.item.time);
+    sort = sortSafe(sort);
+    if (sort === "price") cols.sort((a, b) => nullLast(a.yen, b.yen) || byTime(a, b));
+    if (sort === "fast") cols.sort((a, b) => nullLast(a.minutes, b.minutes) || byTime(a, b));
+    if (sort === "place") cols.sort((a, b) => (!a.item.place) - (!b.item.place) || a.item.place.localeCompare(b.item.place, "ja") || byTime(a, b));
+    return { cols, cheapest: bestOf(cols.map((c) => c.yen)), fastest: bestOf(cols.map((c) => c.minutes)) };
+  }
+  /** 1 つの項目の候補（交通の案・レンタカーの組み合わせ・ごはんの候補）を比べる列（#98）。
+      場所ごと（place）は、乗る所・貸出の場所 → 降りる所・返却の場所 の組でまとめ、その中は安い順。 */
+  function optionCols(it, sort) {
+    const cols = ((it && it.options) || []).map((o, k) => ({ k, opt: o, yen: priceYen(o.price), minutes: optMinutes(o) }));
+    sort = sortSafe(sort);
+    if (sort === "price") cols.sort((a, b) => nullLast(a.yen, b.yen) || a.k - b.k);
+    if (sort === "fast") cols.sort((a, b) => nullLast(a.minutes, b.minutes) || a.k - b.k);
+    if (sort === "place") cols.sort((a, b) => (a.opt.from + "→" + a.opt.to).localeCompare(b.opt.from + "→" + b.opt.to, "ja") || nullLast(a.yen, b.yen) || a.k - b.k);
+    if (sort === "time") cols.sort((a, b) => (a.opt.depart && b.opt.depart ? toMin(a.opt.depart) - toMin(b.opt.depart) : 0) || a.k - b.k);
+    return { cols, cheapest: bestOf(cols.map((c) => c.yen)), fastest: bestOf(cols.map((c) => c.minutes)) };
+  }
+  /** プラン全体の比較（#98）: ジャンル × 日 の件数と、値段（円）の合計。値段の読めない項目は unknown に数える。
+      返すのは { kinds: [[id, 名前, 絵]], days: [{label, date}], cells: [ジャンル][日] = {count, yen, unknown}, kindTotal: [ジャンル], dayTotal: [日], total } */
+  function planSummary(plan) {
+    const p = plan && Array.isArray(plan.days) ? plan : { days: [] };
+    const used = planKinds(p).filter((k) => p.days.some((d) => d.items.some((it) => it.kind === k[0])));
+    const zero = () => ({ count: 0, yen: 0, unknown: 0 });
+    const add = (c, it) => { const y = itemYen(it); c.count++; if (y === null) c.unknown++; else c.yen += y; };
+    const cells = used.map(() => p.days.map(zero)), kindTotal = used.map(zero), dayTotal = p.days.map(zero), total = zero();
+    p.days.forEach((d, i) => {
+      for (const it of d.items) {
+        const k = used.findIndex((x) => x[0] === it.kind);
+        if (k < 0) continue;
+        for (const c of [cells[k][i], kindTotal[k], dayTotal[i], total]) add(c, it);
+      }
+    });
+    return { kinds: used, days: p.days.map((d, i) => ({ label: d.label, date: dayDate(p, i) })), cells, kindTotal, dayTotal, total };
+  }
+  /** 合計のます目の文。「3 件 4,500 円」「2 件 1,000 円（+1 件 値段不明）」「—」 */
+  function sumText(c) {
+    if (!c || !c.count) return "—";
+    const known = c.count - c.unknown;
+    return c.count + " 件" + (known ? " " + (yenText(c.yen) || "0 円") : "") + (c.unknown ? "（+" + c.unknown + " 件 値段不明）" : "");
+  }
+  /** Markdown の表のます目（改行をまとめ、| を逃がす）。空は —。 */
+  function mdCell(s) { const t = mdLine(s).replace(/\|/g, "\\|"); return t || "—"; }
+  function mdTable(head, rows) {
+    return ["| " + head.map(mdCell).join(" | ") + " |", "|" + head.map(() => " --- ").join("|") + "|", ...rows.map((r) => "| " + r.map(mdCell).join(" | ") + " |")];
+  }
+  /** 比較の表を Markdown に（#98）。kind が "all" ならプラン全体の比較、ほかはそのジャンルの項目の表と、候補が 2 つ以上ある項目の案の表。
+      比べるための書き出しなので、ここは Markdown の表で出す（メールの本文では | の並びのまま見える）。 */
+  function compareMarkdown(plan, kind, sort, o) {
+    const p = plan && typeof plan === "object" ? plan : normPlan({});
+    const out = [];
+    if (kind === "all") {
+      const s = planSummary(p);
+      out.push("# " + mdLine(p.title || "旅の予定") + " — プラン全体の比較", "");
+      if (!s.kinds.length) out.push("（予定がありません）");
+      else out.push(...mdTable(["ジャンル", ...s.days.map((d) => d.label + (d.date ? " " + d.date : "")), "合計"],
+        [...s.kinds.map((k, i) => [k[2] + " " + k[1], ...s.cells[i].map(sumText), sumText(s.kindTotal[i])]), ["合計", ...s.dayTotal.map(sumText), sumText(s.total)]]));
+      out.push("", "値段は書いてある円の金額の合計です（候補しか値段の無い項目は、いちばん安い候補で数えています）。");
+      return [...out, ...mdFoot(o, "プラン全体の比較")].join("\n") + "\n";
+    }
+    const r = compareCols(p, kind, sort);
+    out.push("# " + mdLine(p.title || "旅の予定") + " — " + kindLabel(kind, p) + "の比較", "");
+    if (!r.cols.length) out.push("（このジャンルの予定はありません）");
+    else {
+      const best = new Set(r.cheapest), fast = new Set(r.fastest);
+      const cols = [
+        ["日時", (c) => c.dayLabel + (c.date ? " " + c.date : "") + " " + (c.item.time || "--:--") + (c.item.end ? "〜" + c.item.end : ""), true],
+        ["名前", (c) => c.item.title, true],
+        ["値段", (c, k) => (c.item.price || (c.yen !== null ? "候補で " + yenText(c.yen) + " から" : "")) + (best.has(k) ? " 💰いちばん安い" : "")],
+        ["かかる時間", (c, k) => durText(c.minutes) + (fast.has(k) ? " ⏱️いちばん早い" : "")],
+        ["場所", (c) => c.item.place],
+        ["営業時間", (c) => c.item.hours],
+        ["営業日", (c) => c.item.openDays],
+        ["ショー", (c) => (c.item.shows || []).map((s) => (s.time ? s.time + " " : "") + s.name).join("、")],
+        ["ひとこと", (c) => c.item.note]
+      ].filter(([, f, always]) => always || r.cols.some((c, k) => f(c, k)));
+      out.push(...mdTable(cols.map((x) => x[0]), r.cols.map((c, k) => cols.map(([, f]) => f(c, k)))));
+      for (const c of r.cols) {
+        if (!c.item.options || c.item.options.length < 2) continue;
+        out.push("", "## " + mdLine(c.dayLabel + " " + (c.item.time || "") + " " + c.item.title) + " の" + (kind === "move" ? "移動の案" : "候補") + "の比較", "");
+        out.push(...optionMarkdown(c.item, sort));
+      }
+    }
+    return [...out, ...mdFoot(o, kindLabel(kind, p).replace(/^\S+ /, "") + "の比較")].join("\n") + "\n";
+  }
+  /** 候補の表の行の見出しと中身（画面と Markdown で同じ並び）。car があれば貸出・返却と書く。 */
+  function optionRows(it) {
+    const car = (it.options || []).some((o) => o.mode === "car");
+    const at = (place, time) => [place, time].filter(Boolean).join(" ");
+    return [
+      ["乗り物", (o) => modeLabel(o.mode)],
+      [car ? "貸出 → 返却" : "出発 → 到着", (o) => (o.from || o.to || o.depart || o.arrive ? at(o.from, o.depart) + " → " + at(o.to, o.arrive) : "")],
+      [car ? "借りる時間" : "かかる時間", (o) => durText(optMinutes(o))],
+      ["値段", (o) => o.price],
+      ["営業時間", (o) => o.hours],
+      ["営業日", (o) => o.openDays],
+      ["時刻表", (o) => (o.timetable || []).join(" ")],
+      ["ひとこと", (o) => o.note]
+    ].filter(([, f]) => (it.options || []).some((o) => f(o)));
+  }
+  function optionMarkdown(it, sort) {
+    const r = optionCols(it, sort);
+    const best = new Set(r.cheapest), fast = new Set(r.fastest);
+    const rows = optionRows(it);
+    return mdTable(["案", ...rows.map((x) => x[0])], r.cols.map((c, k) => [c.opt.name + (best.has(k) ? " 💰" : "") + (fast.has(k) ? " ⏱️" : ""), ...rows.map(([, f]) => f(c.opt))]));
   }
   /** 金額を「1,200 円」の形に。 */
   function yenText(n) { return n === null || n === undefined || !isFinite(n) ? "" : n === 0 ? "無料" : Math.round(n).toLocaleString("en-US") + " 円"; }
@@ -763,6 +970,7 @@
     dayDate, hasDates, addDays, localDate, localTime, pickDay, toMin, nowIndex, itemKey, compare, diffLabel,
     project, mapUrl, routeUrl, readExif,
     BLOG_SYSTEM, newRecords, blogContent, parseBlogReply, esc, blogHtml, exportHtml, mdLine, planMarkdown, planFileName, priceYen, compareCols, yenText,
+    MODES, modeLabel, normOption, optMinutes, durText, optParts, genreMarkdown, itemYen, CMP_SORTS, optionCols, optionRows, planSummary, sumText, compareMarkdown,
     tripDate, sortTrips, searchTrips, tripText, PRICES, costOf, usd, newId
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

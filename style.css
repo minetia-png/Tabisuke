@@ -264,6 +264,33 @@ main { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-
 .cmpOpts li + li { margin-top: 4px; }
 .cmpPrice { color: #14695d; font-weight: 700; white-space: nowrap; }
 .cmpNone { color: #b9d6d0; }
+/* #98 の 2 つ目: 書き出しのボタン・いちばん早い印・案どうしの表・プラン全体の合計・ショー・時刻表 */
+.mdBtns { display: flex; gap: 6px; }
+.cmpMsg { flex-basis: 100%; margin: 0; }
+.cmpMsg:empty { display: none; }
+.cmpSort { flex-wrap: wrap; }
+.cmpFast { background: #bfe6ff; color: #0d4a6e; }
+.cmp .fast { box-shadow: inset 0 -3px 0 #5bb8f0; }
+.cmp .sum { background: #eef7f5; font-weight: 700; }
+.cmp tbody tr:last-child th[scope="row"] { color: #14695d; }
+.optCmp { margin: 10px 0 14px; }
+.optHead { margin: 0 0 4px; font-size: 14px; }
+.optHead small { color: #5b6f6c; margin-left: 6px; }
+.optParts { color: #44605b; }
+.itShows { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px 6px; font-size: 13px; }
+.itShows span { padding: 1px 8px; border-radius: 99px; background: #fff3d1; }
+.tt { margin: 4px 0 2px; font-size: 12px; }
+.tt summary { cursor: pointer; color: #14695d; min-height: 28px; display: inline-flex; align-items: center; }
+.tt p { margin: 4px 0 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.tt p span { padding: 1px 6px; border: 1px solid #cfe3de; border-radius: 6px; font-variant-numeric: tabular-nums; }
+@media (prefers-color-scheme: dark) {
+  .cmpFast { background: #17405a; color: #bfe6ff; }
+  .cmp .sum { background: #1a3632; }
+  .optParts, .optHead small { color: #9fbcb6; }
+  .itShows span { background: #3a3417; }
+  .tt summary { color: #7fd6c6; }
+  .tt p span { border-color: #2a4a45; }
+}
 @media (prefers-color-scheme: dark) {
   .cmpWrap { background: #17302c; border-color: #2a4a45; }
   .cmp th, .cmp td { border-color: #2a4a45; }

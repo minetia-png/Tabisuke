@@ -324,15 +324,28 @@
   function chipsHtml(list, on, attr) {
     return list.map((c) => '<button type="button" class="chip' + (c[0] === on ? " on" : "") + '" ' + attr + '="' + esc(c[0]) + '">' + esc(c[1]) + "</button>").join("");
   }
+  // 項目のくわしい中身（予定の並びと「今日」のカードで同じ）: 営業時間・営業日・値段・ショー・ひとこと・候補（交通の案は乗り物・区間・時間・料金と時刻表）（#98）
+  function itemDetailHtml(it) {
+    const shows = Array.isArray(it.shows) ? it.shows : [];
+    const opts = Array.isArray(it.options) ? it.options : [];
+    return (it.hours || it.price ? '<div class="itSub">' + (it.hours ? "🕘 " + esc(it.hours) + " " : "") + (it.price ? "💴 " + esc(it.price) : "") + "</div>" : "") +
+      (it.openDays ? '<div class="itSub">📅 ' + esc(it.openDays) + "</div>" : "") +
+      (shows.length ? '<div class="itShows">🎭 ' + shows.map((s) => "<span>" + (s.time ? "<b>" + esc(s.time) + "</b> " : "") + esc(s.name) + "</span>").join("") + "</div>" : "") +
+      (it.note ? '<div class="itNote">' + esc(it.note) + "</div>" : "") +
+      (opts.length ? '<ul class="opts">' + opts.map((o) => {
+        const parts = C.optParts(o);
+        const tt = Array.isArray(o.timetable) ? o.timetable : [];
+        return "<li><b>" + esc(o.name) + "</b>" + (parts.length ? ' <span class="optParts">' + parts.map(esc).join("・") + "</span>" : "") + (o.note ? " " + esc(o.note) : "") +
+          (tt.length ? '<details class="tt"><summary>🕘 時刻表（' + tt.length + " 本）</summary><p>" + tt.map((x) => "<span>" + esc(x) + "</span>").join("") + "</p></details>" : "") + "</li>";
+      }).join("") + "</ul>" : "");
+  }
   function itemHtml(it, prev) {
-    const opts = it.options.length ? '<ul class="opts">' + it.options.map((o) => "<li><b>" + esc(o.name) + "</b>" + (o.price ? " 💴 " + esc(o.price) : "") + (o.note ? " " + esc(o.note) : "") + "</li>").join("") + "</ul>" : "";
     const links = '<a href="' + esc(C.mapUrl(it)) + '" target="_blank" rel="noopener noreferrer">📍 地図</a>' +
       (prev ? ' <a href="' + esc(C.routeUrl(prev, it)) + '" target="_blank" rel="noopener noreferrer">🚃 ここへの道</a>' : "");
     return '<li class="item k-' + esc(it.kind) + '"><div class="itTime">' + esc(it.time || "--:--") + (it.end ? "<small>〜" + esc(it.end) + "</small>" : "") + "</div>" +
       '<div class="itBody"><div class="itTitle">' + esc(C.kindIcon(it.kind, plan())) + " " + esc(it.title) + "</div>" +
       (it.place ? '<div class="itSub">' + esc(it.place) + "</div>" : "") +
-      (it.hours || it.price ? '<div class="itSub">' + (it.hours ? "🕘 " + esc(it.hours) + " " : "") + (it.price ? "💴 " + esc(it.price) : "") + "</div>" : "") +
-      (it.note ? '<div class="itNote">' + esc(it.note) + "</div>" : "") + opts + '<div class="itLinks">' + links + "</div></div></li>";
+      itemDetailHtml(it) + '<div class="itLinks">' + links + "</div></div></li>";
   }
   function dayHead(p, i) {
     const date = C.dayDate(p, i);
@@ -341,38 +354,86 @@
   // 比較の表（#98）。スケジュール・マップ・名物とメモのほかの札（交通・宿・ごはん・おやつ・スポット・足したジャンル）の上に「⚖️ 比べる」を出し、
   // 押すとそのジャンルの項目を 1 列ずつ横に並べる。左の見出しの列（日時・場所…）は止めておき、列は横に動かして見る。
   // 表の上で始めた横の指の動きは、札の切り替えに数えない（表を横に動かすため。touchstart の .cmpWrap）
-  function cmpBar(on) {
-    if (!on) return '<div class="cmpBar"><button type="button" data-cmp="on" class="cmpBtn">⚖️ 比べる（表にする）</button></div>';
-    return '<div class="cmpBar"><button type="button" data-cmp="off">📋 リストに戻る</button>' +
-      '<span class="cmpSort" role="group" aria-label="並べ方">' +
-      '<button type="button" data-cmp-sort="time" class="small' + (ui.cmpSort !== "price" ? " on" : "") + '" aria-pressed="' + (ui.cmpSort !== "price") + '">🕘 日時の順</button>' +
-      '<button type="button" data-cmp-sort="price" class="small' + (ui.cmpSort === "price" ? " on" : "") + '" aria-pressed="' + (ui.cmpSort === "price") + '">💴 安い順</button></span></div>';
+  // 書き出しの 2 つのボタン（#98）。scope は genre（そのジャンルの一覧）・cmp（比較の表）。押したあとの知らせは、同じ帯の [data-md-msg] に出す
+  function mdButtons(scope, what) {
+    return '<span class="mdBtns"><button type="button" class="small" data-md="copy" data-md-scope="' + scope + '" title="' + esc(what) + 'を文でコピー">📋 コピー</button>' +
+      '<button type="button" class="small" data-md="file" data-md-scope="' + scope + '" title="' + esc(what) + 'を Markdown のファイルに">📤 .md</button></span>';
   }
-  function compareHtml(p, kind) {
-    const r = C.compareCols(p, kind, ui.cmpSort);
-    const cols = r.cols;
-    if (!cols.length) return '<p class="note">このジャンルの予定はありません。</p>';
-    const best = new Set(r.cheapest);
-    const link = (href, s) => '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + s + "</a>";
-    // 行: [見出し, 列ごとの中身の HTML]。どの列にも中身の無い行は出さない（日時と名前はいつも出す）
-    const rows = [
-      ["🗓️ 日時", (c) => esc(c.dayLabel) + (c.date ? "<small>" + esc(c.date) + "</small>" : "") + "<b>" + esc(c.item.time || "--:--") + (c.item.end ? "〜" + esc(c.item.end) : "") + "</b>", true],
-      ["💴 値段", (c, k) => (c.item.price ? esc(c.item.price) : "") + (best.has(k) ? '<span class="cmpBest">💰 いちばん安い</span>' : "") +
-        (!c.item.price && c.yen !== null ? '<small>候補で ' + esc(C.yenText(c.yen)) + " から</small>" : "")],
-      ["📍 場所", (c) => (c.item.place ? esc(c.item.place) + "<br>" : "") + (c.item.place || c.item.lat !== null ? link(C.mapUrl(c.item), "地図") : "")],
-      ["🕘 営業時間", (c) => esc(c.item.hours)],
-      ["🍽️ 候補", (c) => c.item.options.length ? '<ul class="cmpOpts">' + c.item.options.map((o) => "<li><b>" + esc(o.name) + "</b>" + (o.price ? " <span class=\"cmpPrice\">" + esc(o.price) + "</span>" : "") + (o.note ? "<small>" + esc(o.note) + "</small>" : "") + "</li>").join("") + "</ul>" : ""],
-      ["📝 ひとこと", (c) => esc(c.item.note)]
-    ];
-    const head = "<tr><th scope=\"col\" class=\"cmpCorner\">" + esc(C.kindLabel(kind, p)) + "<small>" + cols.length + " 件</small></th>" +
-      cols.map((c, k) => '<th scope="col"' + (best.has(k) ? ' class="best"' : "") + ">" + esc(c.item.title) + "</th>").join("") + "</tr>";
+  // 札の上の帯。リストのときは「⚖️ 比べる」と書き出し、表のときは「リストに戻る」・並べ方・書き出し（#98）。
+  // スケジュールの札では「⚖️ 全体を比べる」（プラン全体の比較）。全体の書き出しは、これまでどおり予定の下にある
+  function cmpBar(on, kind) {
+    const all = kind === "all";
+    const name = all ? "プラン全体の比較" : C.kindLabel(kind, plan()).replace(/^\S+ /, "");
+    if (!on) return '<div class="cmpBar"><button type="button" data-cmp="on" class="cmpBtn">⚖️ ' + (all ? "全体を比べる" : "比べる（表にする）") + "</button>" +
+      (all ? "" : mdButtons("genre", name + "の一覧")) + '<p class="note cmpMsg" data-md-msg role="status"></p></div>';
+    const sorts = all ? [] : C.CMP_SORTS;
+    return '<div class="cmpBar"><button type="button" data-cmp="off">📋 リストに戻る</button>' + mdButtons("cmp", all ? name : name + "の比較") +
+      (sorts.length ? '<span class="cmpSort" role="group" aria-label="並べ方">' + sorts.map(([id, label]) =>
+        '<button type="button" data-cmp-sort="' + id + '" class="small' + (ui.cmpSort === id ? " on" : "") + '" aria-pressed="' + (ui.cmpSort === id) + '">' + esc(label) + "</button>").join("") + "</span>" : "") +
+      '<p class="note cmpMsg" data-md-msg role="status"></p></div>';
+  }
+  // 表を 1 つ作る。cols は列の並び、head(c, k) は列の見出しの HTML、rows は [見出し, (c, k) => 中身の HTML, いつも出すか]。
+  // mark(k) は列の印のクラス（best いちばん安い・fast いちばん早い）。どの列にも中身の無い行は出さない
+  function tableHtml(label, corner, cols, head, rows, mark) {
+    const cls = (k) => { const m = mark(k); return m ? ' class="' + m + '"' : ""; };
+    const thead = '<tr><th scope="col" class="cmpCorner">' + corner + "</th>" + cols.map((c, k) => '<th scope="col"' + cls(k) + ">" + head(c, k) + "</th>").join("") + "</tr>";
     const body = rows.map(([name, f, always]) => {
       const cells = cols.map((c, k) => f(c, k));
       if (!always && cells.every((x) => !x)) return "";
-      return '<tr><th scope="row">' + esc(name) + "</th>" + cells.map((x, k) => "<td" + (best.has(k) ? ' class="best"' : "") + ">" + (x || '<span class="cmpNone">—</span>') + "</td>").join("") + "</tr>";
+      return '<tr><th scope="row">' + esc(name) + "</th>" + cells.map((x, k) => "<td" + cls(k) + ">" + (x || '<span class="cmpNone">—</span>') + "</td>").join("") + "</tr>";
     }).join("");
-    return '<p class="note cmpHint">' + (cols.length > 2 ? "表を横に動かすと、ほかの列が見えます。" : "") + "値段は書いてある円の金額で比べています（変わることがあります）。</p>" +
-      '<div class="cmpWrap" tabindex="0" aria-label="' + esc(C.kindLabel(kind, p)) + 'の比較の表"><table class="cmp"><thead>' + head + "</thead><tbody>" + body + "</tbody></table></div>";
+    return '<div class="cmpWrap" tabindex="0" aria-label="' + esc(label) + '"><table class="cmp"><thead>' + thead + "</thead><tbody>" + body + "</tbody></table></div>";
+  }
+  const badge = (best, fast) => (best ? '<span class="cmpBest">💰 いちばん安い</span>' : "") + (fast ? '<span class="cmpBest cmpFast">⏱️ いちばん早い</span>' : "");
+  function compareHtml(p, kind) {
+    if (kind === "all") return summaryHtml(p);
+    const r = C.compareCols(p, kind, ui.cmpSort);
+    const cols = r.cols;
+    if (!cols.length) return '<p class="note">このジャンルの予定はありません。</p>';
+    const best = new Set(r.cheapest), fast = new Set(r.fastest);
+    const link = (href, s) => '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + s + "</a>";
+    const rows = [
+      ["🗓️ 日時", (c) => esc(c.dayLabel) + (c.date ? "<small>" + esc(c.date) + "</small>" : "") + "<b>" + esc(c.item.time || "--:--") + (c.item.end ? "〜" + esc(c.item.end) : "") + "</b>", true],
+      ["💴 値段", (c, k) => (c.item.price ? esc(c.item.price) : "") + (!c.item.price && c.yen !== null ? "<small>候補で " + esc(C.yenText(c.yen)) + " から</small>" : "") + badge(best.has(k), false)],
+      ["⏱️ かかる時間", (c, k) => (c.minutes ? esc(C.durText(c.minutes)) : "") + badge(false, fast.has(k))],
+      ["📍 場所", (c) => (c.item.place ? esc(c.item.place) + "<br>" : "") + (c.item.place || c.item.lat !== null ? link(C.mapUrl(c.item), "地図") : "")],
+      ["🕘 営業時間", (c) => esc(c.item.hours)],
+      ["📅 営業日", (c) => esc(c.item.openDays || "")],
+      ["🎭 ショー", (c) => (c.item.shows || []).map((s) => (s.time ? "<b>" + esc(s.time) + "</b>" : "") + esc(s.name)).join("")],
+      [kind === "move" ? "🚃 移動の案" : "🍽️ 候補", (c) => (c.item.options || []).length ? '<ul class="cmpOpts">' + c.item.options.map((o) => "<li><b>" + esc(o.name) + "</b>" + (o.price ? ' <span class="cmpPrice">' + esc(o.price) + "</span>" : "") + "</li>").join("") + "</ul>" : ""],
+      ["📝 ひとこと", (c) => esc(c.item.note)]
+    ];
+    let h = '<p class="note cmpHint">' + (cols.length > 2 ? "表を横に動かすと、ほかの列が見えます。" : "") + "値段は書いてある円の金額で比べています（変わることがあります）。</p>" +
+      tableHtml(C.kindLabel(kind, p) + "の比較の表", esc(C.kindLabel(kind, p)) + "<small>" + cols.length + " 件</small>", cols, (c) => esc(c.item.title), rows,
+        (k) => [best.has(k) ? "best" : "", fast.has(k) ? "fast" : ""].filter(Boolean).join(" "));
+    // 候補が 2 つ以上ある項目は、その下に案どうしの表（電車・バス・飛行機…、レンタカーの貸出・返却の場所と時間の組み合わせ、ごはんの候補）
+    const multi = cols.filter((c) => (c.item.options || []).length >= 2);
+    if (multi.length) h += "<h3>" + (kind === "move" ? "🚃 移動の案の比較" : "🍽️ 候補の比較") + "</h3>" + multi.map((c) => optionTableHtml(c)).join("");
+    return h;
+  }
+  function optionTableHtml(c) {
+    const it = c.item, r = C.optionCols(it, ui.cmpSort);
+    const best = new Set(r.cheapest), fast = new Set(r.fastest);
+    const rows = C.optionRows(it).map(([name, f]) => {
+      if (name === "時刻表") return ["🕘 時刻表", (x) => (x.opt.timetable || []).length ? '<details class="tt"><summary>' + x.opt.timetable.length + " 本</summary><p>" + x.opt.timetable.map((t) => "<span>" + esc(t) + "</span>").join("") + "</p></details>" : ""];
+      if (name === "値段") return ["💴 値段", (x, k) => esc(f(x.opt)) + badge(best.has(k), false)];
+      if (/時間$/.test(name)) return ["⏱️ " + name, (x, k) => esc(f(x.opt)) + badge(false, fast.has(k))];
+      return [name, (x) => esc(f(x.opt))];
+    });
+    return '<div class="optCmp"><p class="optHead"><b>' + esc(c.item.time || "--:--") + " " + esc(it.title) + "</b> <small>" + esc(c.dayLabel) + "</small></p>" +
+      tableHtml(it.title + "の案の比較の表", "案<small>" + r.cols.length + " つ</small>", r.cols, (x) => esc(x.opt.name), rows,
+        (k) => [best.has(k) ? "best" : "", fast.has(k) ? "fast" : ""].filter(Boolean).join(" ")) + "</div>";
+  }
+  // プラン全体の比較（#98）: ジャンル × 日 の件数と値段の合計。いちばん下が日ごとの合計、いちばん右がジャンルごとの合計
+  function summaryHtml(p) {
+    const s = C.planSummary(p);
+    if (!s.kinds.length) return '<p class="note">予定がありません。</p>';
+    const cell = (c) => (!c || !c.count ? "" : "<b>" + esc(c.count - c.unknown ? C.yenText(c.yen) || "0 円" : "—") + "</b><small>" + c.count + " 件" + (c.unknown ? "（値段不明 " + c.unknown + "）" : "") + "</small>");
+    const cols = [...s.days.map((d, i) => ({ head: esc(d.label) + (d.date ? "<small>" + esc(d.date) + "</small>" : ""), get: (k) => (k < 0 ? s.dayTotal[i] : s.cells[k][i]) })),
+      { head: "合計", get: (k) => (k < 0 ? s.total : s.kindTotal[k]) }];
+    const rows = [...s.kinds.map((k, i) => [k[2] + " " + k[1], (c) => cell(c.get(i))]), ["🧮 合計", (c) => cell(c.get(-1)), true]];
+    return '<p class="note cmpHint">ジャンルごと・日ごとの件数と、書いてある円の金額の合計です（候補しか値段の無い項目は、いちばん安い候補で数えます）。</p>' +
+      tableHtml("プラン全体の比較の表", "ジャンル", cols, (c) => c.head, rows, (k) => (k === cols.length - 1 ? "sum" : ""));
   }
   function renderPlan() {
     renderTripPick();
@@ -400,10 +461,10 @@
     } else if (ui.planGenre === "more") {
       h = "<h3>🍱 名物</h3>" + (p.specialties.length ? "<ul>" + p.specialties.map((s) => "<li><b>" + esc(s.name) + "</b> " + esc(s.note) + "</li>").join("") + "</ul>" : '<p class="note">（なし）</p>') +
         "<h3>📝 メモ</h3>" + (p.notes.length ? "<ul>" + p.notes.map((n) => "<li>" + esc(n) + "</li>").join("") + "</ul>" : '<p class="note">（なし）</p>');
-    } else if (ui.planCmp && ui.planGenre !== "all") {
-      h = cmpBar(true) + compareHtml(p, ui.planGenre);
+    } else if (ui.planCmp) {
+      h = cmpBar(true, ui.planGenre) + compareHtml(p, ui.planGenre);
     } else {
-      if (ui.planGenre !== "all") h = cmpBar(false);
+      h = cmpBar(false, ui.planGenre);
       h += p.days.map((d, i) => {
         const items = d.items.map((it, k) => [it, d.items[k - 1]]).filter(([it]) => ui.planGenre === "all" || it.kind === ui.planGenre);
         return items.length ? dayHead(p, i) + '<ul class="items">' + items.map(([it, prev]) => itemHtml(it, prev)).join("") + "</ul>" : "";
@@ -525,16 +586,26 @@
     const b = e.target.closest("[data-cmp], [data-cmp-sort]");
     if (!b) return;
     if (b.dataset.cmp) ui.planCmp = b.dataset.cmp === "on";
-    else ui.cmpSort = b.dataset.cmpSort === "price" ? "price" : "time";
+    else ui.cmpSort = C.CMP_SORTS.some((x) => x[0] === b.dataset.cmpSort) ? b.dataset.cmpSort : "time";
     renderPlan();
   });
+  // 書き出す中身（#98）: plan（予定の下。予定の全部）・genre（札の上。そのジャンルの一覧）・cmp（比較の表。今の並べ方で。スケジュールの札ではプラン全体の比較）
+  function mdOf(scope, p) {
+    const o = { today: C.localDate(Date.now()) };
+    if (scope === "genre") return { text: C.genreMarkdown(p, ui.planGenre, o), suffix: C.kindLabel(ui.planGenre, p).replace(/^\S+ /, "") };
+    if (scope === "cmp") return { text: C.compareMarkdown(p, ui.planGenre, ui.cmpSort, o), suffix: ui.planGenre === "all" ? "全体の比較" : C.kindLabel(ui.planGenre, p).replace(/^\S+ /, "") + "_比較" };
+    return { text: C.planMarkdown(p, { today: C.localDate(Date.now()) }), suffix: "予定" };
+  }
   $("planBody").addEventListener("click", async (e) => {
     const b = e.target.closest("[data-md]");
     const t = trip(), p = plan();
     if (!b || !t || !p) return;
-    const msg = $("mdMsg");
+    // 知らせは押したボタンの帯の中（札の上の帯・予定の下）に出す
+    const box = b.closest(".cmpBar, .mdOut");
+    const msg = (box && box.querySelector("[data-md-msg], #mdMsg")) || $("mdMsg");
     const say = (s) => { if (msg) msg.textContent = s; };
-    const text = C.planMarkdown(p, { today: C.localDate(Date.now()) });
+    const out = mdOf(b.dataset.mdScope || "plan", p);
+    const text = out.text;
     if (b.dataset.md === "copy") {
       try {
         if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
@@ -550,7 +621,7 @@
       } catch (err) { say("コピーできませんでした: " + ((err && err.message) || err)); }
       return;
     }
-    const name = C.planFileName(p.title || t.title);
+    const name = C.planFileName(p.title || t.title, out.suffix);
     try {
       // .md を共有の画面で受けない端末もあるので、だめなら同じ名前の text/plain で試す
       for (const type of ["text/markdown", "text/plain"]) {
@@ -811,9 +882,7 @@
           '<div class="bigTime">' + esc(it.time || "--:--") + (it.end ? "<small> 〜 " + esc(it.end) + "</small>" : "") + "</div>" +
           '<div class="bigTitle">' + esc(C.kindIcon(it.kind, p)) + " " + esc(it.title) + "</div>" +
           (it.place ? '<div class="itSub">' + esc(it.place) + "</div>" : "") +
-          (it.hours || it.price ? '<div class="itSub">' + (it.hours ? "🕘 " + esc(it.hours) + " " : "") + (it.price ? "💴 " + esc(it.price) : "") + "</div>" : "") +
-          (it.note ? '<div class="itNote">' + esc(it.note) + "</div>" : "") +
-          (it.options.length ? '<ul class="opts">' + it.options.map((o) => "<li><b>" + esc(o.name) + "</b> " + esc(o.note) + "</li>").join("") + "</ul>" : "") +
+          itemDetailHtml(it) +
           '<div class="itLinks"><a href="' + esc(C.mapUrl(it)) + '" target="_blank" rel="noopener noreferrer">📍 地図</a>' +
           (k > 0 ? ' <a href="' + esc(C.routeUrl(all[k - 1], it)) + '" target="_blank" rel="noopener noreferrer">🚃 ここへの道</a>' : "") + "</div>" +
           '<div class="arrive">' + (a ? "✅ 実際 " + esc(C.localTime(a.at)) + (diff !== null ? "（" + esc(C.diffLabel(diff)) + "）" : "") +
