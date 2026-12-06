@@ -346,27 +346,57 @@
     return list.map((c) => '<button type="button" class="chip' + (c[0] === on ? " on" : "") + '" ' + attr + '="' + esc(c[0]) + '">' + esc(c[1]) + "</button>").join("");
   }
   // 項目のくわしい中身（予定の並びと「今日」のカードで同じ）: 営業時間・営業日・値段・ショー・ひとこと・候補（交通の案は乗り物・区間・時間・料金と時刻表）（#98）
-  function itemDetailHtml(it) {
+  // pk は選ぶ鍵（#102。予定の並びのときだけ）。候補が 2 つ以上なら、案ごとに「選ぶ」を付ける
+  function itemDetailHtml(it, pk) {
     const shows = Array.isArray(it.shows) ? it.shows : [];
     const opts = Array.isArray(it.options) ? it.options : [];
+    const canPick = !!pk && C.pickable(it);
+    const picked = canPick ? picks()[pk] : undefined;
     return (it.hours || it.price ? '<div class="itSub">' + (it.hours ? "🕘 " + esc(it.hours) + " " : "") + (it.price ? "💴 " + esc(it.price) : "") + "</div>" : "") +
       (it.openDays ? '<div class="itSub">📅 ' + esc(it.openDays) + "</div>" : "") +
       (shows.length ? '<div class="itShows">🎭 ' + shows.map((s) => "<span>" + (s.time ? "<b>" + esc(s.time) + "</b> " : "") + esc(s.name) + "</span>").join("") + "</div>" : "") +
       (it.note ? '<div class="itNote">' + esc(it.note) + "</div>" : "") +
-      (opts.length ? '<ul class="opts">' + opts.map((o) => {
+      (opts.length ? '<ul class="opts' + (canPick ? " pickOpts" : "") + '">' + opts.map((o, k) => {
         const parts = C.optParts(o);
         const tt = Array.isArray(o.timetable) ? o.timetable : [];
-        return "<li><b>" + esc(o.name) + "</b>" + (parts.length ? ' <span class="optParts">' + parts.map(esc).join("・") + "</span>" : "") + (o.note ? " " + esc(o.note) : "") +
+        return "<li" + (picked === k ? ' class="picked"' : "") + ">" + (canPick ? pickBtn(pk, k, o.name) : "") + "<b>" + esc(o.name) + "</b>" + (parts.length ? ' <span class="optParts">' + parts.map(esc).join("・") + "</span>" : "") + (o.note ? " " + esc(o.note) : "") +
           (tt.length ? '<details class="tt"><summary>🕘 時刻表（' + tt.length + " 本）</summary><p>" + tt.map((x) => "<span>" + esc(x) + "</span>").join("") + "</p></details>" : "") + "</li>";
       }).join("") + "</ul>" : "");
   }
-  function itemHtml(it, prev) {
+  // 「選ぶ」のボタン（#102）。押すたびに 選ぶ ⇔ 選んだ。同じ項目のほかの案を押すと入れ替わる
+  function pickBtn(pk, k, name) {
+    const on = picks()[pk] === k;
+    return '<button type="button" class="pickBtn' + (on ? " on" : "") + '" data-pick="' + esc(pk) + '" data-opt="' + k + '" aria-pressed="' + on + '" aria-label="' + esc(name) + "を" + (on ? "選ぶのをやめる" : "選ぶ") + '">' + (on ? "✅ 選んだ" : "☐ 選ぶ") + "</button>";
+  }
+  // 選んでいる案（#102）。予定が変わったら（作り直した・旅を替えた）消す。開いている間だけ覚える
+  function picks() {
+    const p = plan();
+    if (ui.picksPlan !== p) { ui.picksPlan = p; ui.picks = {}; }
+    return ui.picks;
+  }
+  // 選んだ案の帯（#102）。選んでいるときは、選んだ物の一覧と「🔄 選んだ案で作り直す」「選ぶのをやめる」。
+  // 選んでいないときは、選べる項目があれば一行の案内だけ
+  function pickBarHtml(p) {
+    const list = C.resolvePicks(p, picks());
+    if (!list.length) {
+      const n = p.days.reduce((s, d) => s + d.items.filter(C.pickable).length, 0);
+      return n ? '<p class="note pickHint">💡 交通・宿・ごはんなどの候補の「☐ 選ぶ」を押して、選んだ案で予定を作り直せます（候補のある項目 ' + n + " つ）。</p>" : "";
+    }
+    const wait = !!pend && pend.state === "wait";
+    return '<div class="pickBar" role="region" aria-label="選んだ案"><p class="pbHead">✅ 選んだ案 <b>' + list.length + "</b> つ</p>" +
+      '<ul class="pbList">' + list.map((x) => '<li><span class="pbWhere">' + esc(x.dayLabel) + " " + esc(x.item.time || "--:--") + " " + esc(C.kindIcon(x.item.kind, p)) + " " + esc(C.clip(x.item.title, 20)) + "</span> → <b>" + esc(x.opt.name) + "</b>" +
+        '<button type="button" class="small pbDel" data-pick="' + esc(x.key) + '" data-opt="' + x.k + '" aria-label="' + esc(x.opt.name) + 'を選ぶのをやめる">✖</button></li>').join("") + "</ul>" +
+      '<div class="row"><button type="button" class="pbGo" data-pick-go' + (wait ? " disabled" : "") + ">🔄 選んだ案で予定を作り直す</button>" +
+      '<button type="button" class="small" data-pick-clear>選ぶのをやめる</button></div>' +
+      '<p class="note">AI が、選んだ案を予定で使う案にして、前後の時刻や移動をつなぎ直します（選ばなかった案は候補に残ります）。下の欄に書いた文があれば、いっしょに頼みます。</p></div>';
+  }
+  function itemHtml(it, prev, day) {
     const links = '<a href="' + esc(C.mapUrl(it)) + '" target="_blank" rel="noopener noreferrer">📍 地図</a>' +
       (prev ? ' <a href="' + esc(C.routeUrl(prev, it)) + '" target="_blank" rel="noopener noreferrer">🚃 ここへの道</a>' : "");
     return '<li class="item k-' + esc(it.kind) + '"><div class="itTime">' + esc(it.time || "--:--") + (it.end ? "<small>〜" + esc(it.end) + "</small>" : "") + "</div>" +
       '<div class="itBody"><div class="itTitle">' + esc(C.kindIcon(it.kind, plan())) + " " + esc(it.title) + "</div>" +
       (it.place ? '<div class="itSub">' + esc(it.place) + "</div>" : "") +
-      itemDetailHtml(it) + '<div class="itLinks">' + links + "</div></div></li>";
+      itemDetailHtml(it, day === undefined ? null : C.pickKey(day, it)) + '<div class="itLinks">' + links + "</div></div></li>";
   }
   function dayHead(p, i) {
     const date = C.dayDate(p, i);
@@ -441,9 +471,12 @@
       if (/時間$/.test(name)) return ["⏱️ " + name, (x, k) => esc(f(x.opt)) + badge(false, fast.has(k))];
       return [name, (x) => esc(f(x.opt))];
     });
+    // 表の上でも案を選べる（#102）。選んだ列は緑の地
+    const pk = C.pickKey(c.day, it), on = picks()[pk];
+    rows.unshift(["✅ 選ぶ", (x) => pickBtn(pk, x.k, x.opt.name), true]);
     return '<div class="optCmp"><p class="optHead"><b>' + esc(c.item.time || "--:--") + " " + esc(it.title) + "</b> <small>" + esc(c.dayLabel) + "</small></p>" +
       tableHtml(it.title + "の案の比較の表", "案<small>" + r.cols.length + " つ</small>", r.cols, (x) => esc(x.opt.name), rows,
-        (k) => [best.has(k) ? "best" : "", fast.has(k) ? "fast" : ""].filter(Boolean).join(" ")) + "</div>";
+        (k) => [best.has(k) ? "best" : "", fast.has(k) ? "fast" : "", r.cols[k].k === on ? "picked" : ""].filter(Boolean).join(" ")) + "</div>";
   }
   // プラン全体の比較（#98）: ジャンル × 日 の件数と値段の合計。いちばん下が日ごとの合計、いちばん右がジャンルごとの合計
   function summaryHtml(p) {
@@ -470,7 +503,7 @@
       ? aiCardHtml(mine)
       : mine
         ? '<p class="aiSay aiFail" role="alert">⚠️ AI に頼めませんでした: ' + esc(mine.err) +
-          "<small>" + (mine.restored ? "送った文は下の欄に戻しました。もう一度送れます。" : "送った文は、下の「💬 AI とのやりとり」に残っています。") + "</small></p>"
+          "<small>" + (mine.fromPicks ? "選んだ案はそのまま残っています。もう一度「🔄 選んだ案で予定を作り直す」を押せます。" : mine.restored ? "送った文は下の欄に戻しました。もう一度送れます。" : "送った文は、下の「💬 AI とのやりとり」に残っています。") + "</small></p>"
         : last && last.role === "assistant" && last.text ? '<p class="aiSay">💬 ' + esc(last.text) + "</p>" + sourcesHtml(last.sources) : "";
     let h = "";
     if (!p) {
@@ -483,13 +516,14 @@
       h = "<h3>🍱 名物</h3>" + (p.specialties.length ? "<ul>" + p.specialties.map((s) => "<li><b>" + esc(s.name) + "</b> " + esc(s.note) + "</li>").join("") + "</ul>" : '<p class="note">（なし）</p>') +
         "<h3>📝 メモ</h3>" + (p.notes.length ? "<ul>" + p.notes.map((n) => "<li>" + esc(n) + "</li>").join("") + "</ul>" : '<p class="note">（なし）</p>');
     } else if (ui.planCmp) {
-      h = cmpBar(true, ui.planGenre) + compareHtml(p, ui.planGenre);
+      h = cmpBar(true, ui.planGenre) + compareHtml(p, ui.planGenre) + pickBarHtml(p);
     } else {
       h = cmpBar(false, ui.planGenre);
       h += p.days.map((d, i) => {
         const items = d.items.map((it, k) => [it, d.items[k - 1]]).filter(([it]) => ui.planGenre === "all" || it.kind === ui.planGenre);
-        return items.length ? dayHead(p, i) + '<ul class="items">' + items.map(([it, prev]) => itemHtml(it, prev)).join("") + "</ul>" : "";
+        return items.length ? dayHead(p, i) + '<ul class="items">' + items.map(([it, prev]) => itemHtml(it, prev, i)).join("") + "</ul>" : "";
       }).join("") || '<p class="note">このジャンルの予定はありません。</p>';
+      h += pickBarHtml(p);
     }
     if (p && !C.hasDates(p)) h = '<p class="aiSay">🗓️ 旅の日付がまだ決まっていません。下の欄で AI に伝えてください（例: 「12/20 から」）。日付が入ると、その日に「今日」に出ます。</p>' + h;
     // 予定を Markdown で書き出す（#96）。どの札でも、予定の全部（日・項目・名物・メモ）を出す
@@ -606,6 +640,28 @@
   // 予定を Markdown で書き出す（#96）。共有できる端末（iPhone など）は共有の画面を出し、メールなどに添付できる。できなければダウンロード。
   // 「コピー」はメールの本文に貼る用。送り先へは、この端末の共有・メールのアプリを通して利用者が送る（このページからは送らない）
   // 比較の表の「⚖️ 比べる」「📋 リストに戻る」と並べ方（#98）。表のまま札を切り替えても表で出す
+  // 候補を選ぶ・やめる・選んだ案で作り直す（#102）。作り直しは、下の欄から送るのと同じ道（askPlan）で頼む
+  $("planBody").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-pick], [data-pick-go], [data-pick-clear]");
+    const p = plan();
+    if (!b || !p) return;
+    if (b.hasAttribute("data-pick-clear")) { ui.picks = {}; renderPlan(); return; }
+    if (b.hasAttribute("data-pick-go")) {
+      const extra = $("msg").value.trim();
+      const text = C.pickMessage(p, picks(), extra);
+      if (!text) return;
+      // 下の欄の文は、作り直せたときだけ消す（頼めなかったら欄に残っている）
+      askPlan(text, { fromPicks: true, extra });
+      return;
+    }
+    const k = +b.dataset.opt;
+    if (!Number.isInteger(k)) return;
+    ui.picks = C.togglePick(picks(), b.dataset.pick, k);
+    // 押した所が動かないよう、作り直す前の位置を覚えて戻す
+    const main = document.getElementById("main"), top = main.scrollTop;
+    renderPlan();
+    main.scrollTop = top;
+  });
   $("planBody").addEventListener("click", (e) => {
     const b = e.target.closest("[data-cmp], [data-cmp-sort]");
     if (!b) return;
@@ -1225,6 +1281,13 @@
       renderCard();
       return;
     }
+    await askPlan(text, {});
+  });
+  // AI に予定を作る・直すよう頼む。下の欄から送るときと、選んだ案で作り直すとき（#102。o.fromPicks）で同じ道を通る。
+  // 選んだ案のときは、下の欄は作り直せたときだけ空にし（o.extra を頼みに入れた）、頼めなかったら選んだ案を残す（欄には戻さない）
+  async function askPlan(text, o) {
+    o = o || {};
+    $("sendErr").textContent = "";
     if (busy) { $("sendErr").textContent = "AI の返事を待っています。終わってから送ってください"; return; }
     if (!settings.apiKey) { $("sendErr").textContent = "🔑 先に ⚙️ 設定で API キーを入れてください"; return; }
     busy = true;
@@ -1233,11 +1296,13 @@
     let job = null;
     try {
       const t = await ensureTrip();
-      job = pend = { tripId: t.id, text, at: Date.now(), state: "wait", err: "", seen: false, restored: false,
+      job = pend = { tripId: t.id, text, at: Date.now(), state: "wait", err: "", seen: false, restored: !!o.fromPicks, fromPicks: !!o.fromPicks,
         isNew: !t.plan, search: C.searchOn(settings), more: 0, pauses: 0, resent: 0, showDone: false,
         say: "", writing: false, days: 0, items: 0, searches: [], prevItems: t.plan ? t.plan.days.reduce((n, d) => n + d.items.length, 0) : 0 };
-      $("msg").value = "";
-      $("msg").dispatchEvent(new Event("input"));
+      if (!o.fromPicks) {
+        $("msg").value = "";
+        $("msg").dispatchEvent(new Event("input"));
+      }
       pendTimer = setInterval(pendTick, 1000);
       syncSend();
       syncAiTab();
@@ -1246,7 +1311,10 @@
       await sendPlan(t, text, job);
       job.state = "done";
       ui.planGenre = "all";
+      if (o.fromPicks) ui.planCmp = false;   // 作り直した予定は、スケジュールの並びで見せる
       ui.dayTrip = null;
+      // 選んだ案で作り直せたら、いっしょに頼んだ下の欄の文を消す（書き足していたら残す）。選んだ案は予定が変わったので picks() が消す
+      if (o.extra && $("msg").value.trim() === o.extra) { $("msg").value = ""; $("msg").dispatchEvent(new Event("input")); }
     } catch (err) {
       const m = (err && err.message) || String(err);
       if (job) { job.state = "fail"; job.err = m; }
@@ -1271,7 +1339,7 @@
       if (ui.tab === "today") { pickToday(); renderToday(); }
       setHint();
     }
-  });
+  }
   // 欄は書くにつれて高くなる（4 行まで）
   $("msg").addEventListener("input", () => { const m = $("msg"); m.style.height = "auto"; m.style.height = Math.min(m.scrollHeight, 120) + "px"; });
 

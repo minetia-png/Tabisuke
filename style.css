@@ -288,6 +288,32 @@ main { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-
 .tt summary { cursor: pointer; color: #14695d; min-height: 28px; display: inline-flex; align-items: center; }
 .tt p { margin: 4px 0 0; display: flex; flex-wrap: wrap; gap: 4px; }
 .tt p span { padding: 1px 6px; border: 1px solid #cfe3de; border-radius: 6px; font-variant-numeric: tabular-nums; }
+/* 候補を選んで作り直す（#102）: 案ごとの「☐ 選ぶ」、選んだ案は緑の地。選んだ案の帯は予定の下に付いて、動かしても下に見えている */
+.opts.pickOpts { list-style: none; padding-left: 0; }
+.opts.pickOpts li { padding: 4px 6px; border-radius: 8px; }
+.opts.pickOpts li + li { margin-top: 2px; }
+.opts li.picked { background: #dff3e4; box-shadow: inset 3px 0 0 #2e9e5b; }
+.pickBtn { min-height: 32px; padding: 2px 8px; margin-right: 6px; font-size: 13px; border-radius: 99px; }
+.pickBtn.on { background: #2e9e5b; border-color: #2e9e5b; color: #fff; font-weight: 700; }
+.cmp .picked { background: #dff3e4; }
+.cmp thead th.picked { background: #bfe8cc; }
+.pickHint { margin: 12px 0 0; }
+.pickBar { position: sticky; bottom: 0; z-index: 2; margin: 14px 0 0; padding: 10px 12px; border: 2px solid #2e9e5b; border-radius: 14px; background: #f3fbf5; box-shadow: var(--shadow); }
+.pbHead { margin: 0 0 4px; font-weight: 700; color: #1f6e40; }
+.pbList { margin: 0 0 8px; padding: 0; list-style: none; max-height: 9.5em; overflow-y: auto; font-size: 13px; }
+.pbList li { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+.pbWhere { color: #44605b; }
+.pbDel { margin-left: auto; }
+.pickBar .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.pbGo { background: #2e9e5b; border-color: #2e9e5b; color: #fff; font-weight: 700; }
+.pickBar .note { margin: 6px 0 0; }
+@media (prefers-color-scheme: dark) {
+  .opts li.picked, .cmp .picked { background: #1d3a28; }
+  .cmp thead th.picked { background: #24503a; }
+  .pickBar { background: #16281e; border-color: #3fbf75; }
+  .pbHead { color: #8fe0ae; }
+  .pbWhere { color: #9fbcb6; }
+}
 @media (prefers-color-scheme: dark) {
   .cmpFast { background: #17405a; color: #bfe6ff; }
   .cmp .sum { background: #1a3632; }

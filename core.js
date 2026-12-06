@@ -7,7 +7,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v21";
+  const APP_VERSION = "crypto_lab_travel-v22";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -1044,7 +1044,62 @@
     return g.length ? g[g.length - 1].items : [];
   }
 
+  // ---- 候補から選んで予定を作り直す（#102）----
+  // 予定の並び・案どうしの表で、候補が 2 つ以上ある項目（交通の案・宿・ごはんの候補など）の案を 1 つずつ選び、
+  // 「選んだ案で作り直す」で AI に頼む。選んだ物は { 選ぶ鍵: 候補の番号 } で持つ（開いている間だけ。予定が変わったら消す）。
+  const PICK_MAX = 20;
+  /** 選ぶ鍵。日の番号と項目の鍵（同じ時刻・名前の項目が別の日にあっても分ける）。 */
+  function pickKey(day, it) { return day + "|" + itemKey(it); }
+  /** 選べる項目か（候補が 2 つ以上）。 */
+  function pickable(it) { return !!(it && Array.isArray(it.options) && it.options.length >= 2); }
+  /** 選んだ物を、予定の中の項目と案に引き当てる。予定に無い・番号の外の物は捨てる。日と時刻の順。
+      返すのは [{ key, day, dayLabel, item, k, opt }] */
+  function resolvePicks(plan, picks) {
+    const out = [];
+    const days = plan && Array.isArray(plan.days) ? plan.days : [];
+    if (!picks || typeof picks !== "object") return out;
+    days.forEach((d, i) => {
+      for (const it of d.items || []) {
+        const key = pickKey(i, it);
+        if (!Object.prototype.hasOwnProperty.call(picks, key) || !pickable(it)) continue;
+        const k = picks[key];
+        if (!Number.isInteger(k) || k < 0 || k >= it.options.length) continue;
+        if (out.some((x) => x.key === key)) continue;
+        out.push({ key, day: i, dayLabel: d.label, item: it, k, opt: it.options[k] });
+      }
+    });
+    return out.slice(0, PICK_MAX);
+  }
+  /** 選ぶ・やめる。同じ項目でほかの案を押したら入れ替え、選んでいる案をもう一度押したらやめる。新しい物を返す。 */
+  function togglePick(picks, key, k) {
+    const out = Object.assign({}, picks || {});
+    if (out[key] === k) delete out[key];
+    else out[key] = k;
+    return out;
+  }
+  /** 作り直しを頼む文（予定の欄から送る文と同じに、やりとりに残る）。extra は下の欄に書いてあったほかの頼み。選んだ物が無ければ ""。 */
+  function pickMessage(plan, picks, extra) {
+    const list = resolvePicks(plan, picks);
+    if (!list.length) return "";
+    const lines = ["候補から次の案を選びました。選んだ案で予定を作り直してください。"];
+    for (const x of list) {
+      const parts = optParts(x.opt);
+      lines.push("- " + x.dayLabel + " " + (x.item.time || "--:--") + " " + kindLabel(x.item.kind, plan) + "「" + x.item.title + "」→「" + x.opt.name + "」" +
+        (parts.length ? "（" + parts.join("・") + "）" : ""));
+    }
+    lines.push("決まり:",
+      "- 選んだ案を予定で使う案にし、その項目の options の 1 つ目に移す。選ばなかった案は候補として残す。",
+      "- 項目の time・end・place・price・hours をその案に合わせる。交通は title（区間）をそのままにし、time・end を案の出発・到着にする。宿・ごはんなどは title も案の名前にする。",
+      "- 時刻や場所が変わって前後の項目（移動・ごはん・チェックイン）がつながらなくなったら、つながるように時刻や交通を組み直す。",
+      "- 選んだ案どうしがぶつかるときは選んだ案を優先し、ぶつかった所と直した所を返事の一言で知らせる。",
+      "- ほかの所はできるだけ残す。");
+    const more = str(extra, 1000);
+    if (more) lines.push("ほかに頼むこと: " + more);
+    return lines.join("\n").slice(0, MAX_MESSAGE);
+  }
+
   const api = {
+    PICK_MAX, pickKey, pickable, resolvePicks, togglePick, pickMessage,
     APP_VERSION, parseSwVersion, shortVersion, SWIPE_MIN, swipeStep, stepId, waitText, clip, waitPct,
     MAX_RESEND, shouldResend, LOST_MESSAGE, chatGroups, currentChat,
     ENDPOINT, PLAN_MAX_TOKENS, BLOG_MAX_TOKENS, MAX_MESSAGE, DEFAULT_MODEL, MODELS, validModel, validKey, buildRequest, streamReader, planProgress, readReply, readJsonBlock,
