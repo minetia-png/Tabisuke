@@ -335,6 +335,35 @@ main { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-
   .cmpNone { color: #2a4a45; }
 }
 
+/* 持ち物リスト（#115）: 予定の札「🎒 持ち物」。❗ 必ず要る・💡 あったら便利・✍️ 自分で足した物を分類ごとに並べ、チェックで詰めた物に線 */
+.packProg { display: flex; align-items: center; gap: 10px; margin: 10px 0 4px; font-size: 14px; }
+.packProg b { color: #1f6e40; font-size: 16px; }
+.packMeter { flex: 1; height: 8px; border-radius: 99px; background: #e3efec; overflow: hidden; }
+.packMeter span { display: block; height: 100%; background: #2e9e5b; transition: width .2s; }
+.packNeed.n-must { color: #b0453a; }
+.packNeed.n-nice { color: #8a6500; }
+.packCat { margin: 10px 0 2px; font-size: 14px; color: #44605b; }
+.packList { list-style: none; margin: 0; padding: 0; }
+.packItem { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; padding: 4px 0; border-bottom: 1px dashed #cfe3de; }
+.packItem label { display: flex; gap: 10px; align-items: center; min-height: 40px; cursor: pointer; }
+.packItem input[type="checkbox"] { margin: 0; }
+.packName small { color: #5b6f6c; margin-left: 4px; }
+.packWhy { grid-column: 1; padding: 0 0 4px 32px; font-size: 12px; color: #5b6f6c; }
+.packDel { grid-column: 2; grid-row: 1; }
+.packItem.done .packName { text-decoration: line-through; color: #7f9590; }
+.packAdd { margin-top: 16px; }
+.packTools { margin-top: 10px; }
+.packEmpty { padding: 24px 12px; }
+@media (prefers-color-scheme: dark) {
+  .packProg b { color: #8fe0ae; }
+  .packMeter { background: #2a4a45; }
+  .packNeed.n-must { color: #ff8f85; }
+  .packNeed.n-nice { color: #ffd166; }
+  .packCat, .packWhy, .packName small { color: #9fbcb6; }
+  .packItem { border-color: #2a4a45; }
+  .packItem.done .packName { color: #6f8a85; }
+}
+
 .verRow { margin-top: 18px; }
 .resetRow { margin-top: 28px; }
 

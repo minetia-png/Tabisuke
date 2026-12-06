@@ -7,7 +7,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v24";
+  const APP_VERSION = "crypto_lab_travel-v25";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -262,8 +262,8 @@
   const OTHER_KIND = KINDS[KINDS.length - 1];
   const KIND_IDS = KINDS.map((k) => k[0]);
   // 予定ごとに足せるジャンル（#69）。AI がやりとりの中で、まとめて見たほうがよい塊（例: 温泉めぐり・お土産）を足す。
-  // id は英小文字で始まる英数字と _（20 字まで）。決まったジャンルと札の名前（all・map・more・compare）とは重ねない。8 つまで。
-  const RESERVED_IDS = [...KIND_IDS, "all", "map", "more", "compare"];
+  // id は英小文字で始まる英数字と _（20 字まで）。決まったジャンルと札の名前（all・map・more・compare・pack〔持ち物。#115〕）とは重ねない。8 つまで。
+  const RESERVED_IDS = [...KIND_IDS, "all", "map", "more", "compare", "pack"];
   const MAX_CUSTOM_GENRES = 8;
   function normGenres(list) {
     const out = [];
@@ -344,7 +344,7 @@
     "- 時刻は 24 時間の HH:MM。各日の items は時刻の順。lat・lng は分かる範囲のおおよそ（分からなければ省く）。",
     "- 値の無い欄（空の文字・空の配列・null）は書かずに省く（返事が短くなり、早く届く）。今の予定も空の欄を省いて渡すので、無い欄は空として読む。中身のある欄は省かない。",
     "- 営業時間・値段は変わることがあるので、確かでないものは note に「要確認」と書く。",
-    "- genres は、決まった種類（交通・スポット・ごはん・おやつ・お風呂・イベント・宿・そのほか）とは別に、まとめて見たほうがよい塊（例: お土産・美術館・体験）があるときに足すジャンル。お風呂・温泉とイベントは決まった種類（bath・event）を使い、genres には足さない。利用者に頼まれたとき、または同じ塊の項目が 3 つ以上あるときだけ足し、その項目の kind にその id を使う。id は英小文字で始まる英数字と _（20 字まで。move・spot・meal・snack・bath・event・hotel・other・all・map・more・compare は使わない）、name は 6 字くらいまでの日本語、icon は絵文字 1 つ。8 つまで。要らなければ genres は空の配列。今の予定にある genres は、利用者が消してと書かない限り残す。",
+    "- genres は、決まった種類（交通・スポット・ごはん・おやつ・お風呂・イベント・宿・そのほか）とは別に、まとめて見たほうがよい塊（例: お土産・美術館・体験）があるときに足すジャンル。お風呂・温泉とイベントは決まった種類（bath・event）を使い、genres には足さない。利用者に頼まれたとき、または同じ塊の項目が 3 つ以上あるときだけ足し、その項目の kind にその id を使う。id は英小文字で始まる英数字と _（20 字まで。move・spot・meal・snack・bath・event・hotel・other・all・map・more・compare・pack は使わない）、name は 6 字くらいまでの日本語、icon は絵文字 1 つ。8 つまで。要らなければ genres は空の配列。今の予定にある genres は、利用者が消してと書かない限り残す。",
     "- 旅の日付（startDate・date）は、利用者がメモかやりとりで書いた日付だけを使う（「来週の土曜」などは、メッセージの「今日の日付」から数える）。書かれていなければ、今日などの日付を作らずに startDate と date を空にし、返事の一言で「旅はいつからですか？（例: 12/20 から 2 泊）」のように日付を聞く（#70）。日付が分かったら startDate に入れる。",
     "- 利用者が直してほしいと書いた所だけを変え、ほかは残す。",
     "- 画面の文は日本語。"
@@ -1171,7 +1171,139 @@
     return lines.join("\n").slice(0, MAX_MESSAGE);
   }
 
+  // ---- 持ち物リスト（#115）----
+  // 予定の札「🎒 持ち物」で、今の予定（日付・時刻・種類・名前・場所・ひとこと）を AI に送り、旅に合わせた持ち物を挙げてもらう。
+  // 「❗ 必ず要る」「💡 あったら便利」と、利用者が「✍️ 自分で足した物」に分け、分類ごとに並べる。置き場は旅（trip.pack）。
+  // チェック（詰めた）と自分で足した物はこの端末にだけ置く。ウェブでは調べない（季節と行き先から AI が考える）。
+  const PACK_MAX_TOKENS = 4000;
+  const PACK_MAX = 80;
+  const PACK_CATS = [
+    ["papers", "書類・お金", "🎫"],
+    ["clothes", "服・はき物", "👕"],
+    ["care", "洗面・身だしなみ", "🧴"],
+    ["health", "薬・衛生", "💊"],
+    ["gadget", "電子機器", "🔌"],
+    ["weather", "天気・外あそび", "☂️"],
+    ["bath", "お風呂", "♨️"],
+    ["other", "そのほか", "🎒"]   // いつも最後（packCat が知らない分類をここにする）
+  ];
+  const PACK_NEEDS = [["must", "必ず要る物", "❗"], ["nice", "あったら便利な物", "💡"], ["own", "自分で足した物", "✍️"]];
+  function packCat(id) { return PACK_CATS.find((c) => c[0] === id) || PACK_CATS[PACK_CATS.length - 1]; }
+  const PACK_SYSTEM = [
+    "あなたは旅の持ち物リストを作る係です。利用者の旅の予定（日付・行き先・時刻・種類・場所・ひとこと）を読み、この旅に合わせた持ち物を挙げてください。",
+    "返事は、はじめに利用者への短い一言（2 行まで。季節・天気・予定から気を付けること）を書き、そのあとに 1 つの ```json の囲みで返してください。",
+    '{"items":[{"name":"持ち物の名前","cat":"papers|clothes|care|health|gadget|weather|bath|other","need":"must|nice","qty":"数（例: 3 日分・2 枚）","why":"どの予定・どんなときに要るか"}]}',
+    "決まり:",
+    "- cat は papers（切符・予約の控え・身分証・財布・カード）、clothes（服・下着・はき物・上着）、care（歯ブラシ・化粧品・ヘアゴムなど）、health（常備薬・マスク・ばんそうこう）、gadget（スマホの充電器・モバイルバッテリー・カメラ）、weather（傘・レインコート・日焼け止め・帽子・カイロ）、bath（タオル・着替え袋など温泉・銭湯・海・プール用）、other（そのほか）。",
+    "- need は、無いと旅が困る物（切符・予約の控え・財布・身分証・スマホと充電器・日数分の着替え・常備薬など）を must、予定に合わせてあると便利な物を nice にする（例: 温泉や銭湯ならタオルと小銭、テーマパークならモバイルバッテリーと雨具、山や海なら日焼け止めと歩きやすい靴、夜の移動ならライト、飛行機なら液体を入れる袋）。",
+    "- 予定に合わせた物を優先し、why にどの予定のためか（例: 「2 日目 ○○温泉」）を短く書く。誰にでも要る物の why は省いてよい。",
+    "- 日数・泊数に合わせて、着替えなどの数を qty に書く。日付が分かれば、その季節と行き先の気候（寒さ・雨・日差し）に合わせる。日付が無ければ季節に頼らない物にし、一言で「旅の日付が決まると季節に合わせられます」と伝える。",
+    "- 同じ物を 2 度挙げない。「自分で足した物」にある物は挙げない。40 くらいまで、多くても " + PACK_MAX + " まで。",
+    "- 値の無い欄は書かずに省く。画面の文は日本語。"
+  ].join("\n");
+  const PACK_CUT_HINT = "持ち物リストは変えていません。もう一度押すか、ほかのモデルで試してください";
+  /** 持ち物の名前の比べ方（全角・半角、大文字・小文字、空白の違いを同じに）。 */
+  function packKey(name) { return String(name || "").normalize("NFKC").toLowerCase().replace(/\s+/g, ""); }
+  /** 持ち物リストを頼む文。予定は短い行にして送る（候補・時刻表・位置は持ち物に要らないので送らない）。own は自分で足した物。 */
+  function packUserMessage(plan, own, today) {
+    const p = plan && typeof plan === "object" ? plan : normPlan({});
+    const days = Array.isArray(p.days) ? p.days : [];
+    const first = days.length ? dayDate(p, 0) : "", last = days.length ? dayDate(p, days.length - 1) : "";
+    const lines = ["## 旅の予定", "題: " + mdLine(p.title || "旅の予定"),
+      "期間: " + (first ? mdDate(first) + (last && last !== first ? " 〜 " + mdDate(last) : "") : "日付はまだ決まっていない") + "・" + days.length + " 日"];
+    days.forEach((d, i) => {
+      const date = dayDate(p, i);
+      lines.push("", "### " + mdLine(d.label || (i + 1) + " 日目") + (date ? "（" + mdDate(date) + "）" : ""));
+      for (const it of d.items || []) {
+        lines.push("- " + (it.time || "--:--") + (it.end ? "〜" + it.end : "") + " " + kindLabel(it.kind, p) + " " + mdLine(it.title) +
+          (it.place ? "（" + mdLine(it.place) + "）" : "") + (it.note ? ": " + clip(mdLine(it.note), 120) : ""));
+      }
+    });
+    if (p.notes && p.notes.length) lines.push("", "### 予定のメモ", ...p.notes.slice(0, 10).map((n) => "- " + clip(mdLine(n), 120)));
+    const mine = (Array.isArray(own) ? own : []).map((x) => str(x && x.name, 40)).filter(Boolean);
+    return [today ? "## 今日の日付\n" + today + "（季節を考えるときは旅の日付を使う）" : "", lines.join("\n"),
+      mine.length ? "## 自分で足した物（これは挙げない）\n" + mine.map((n) => "- " + mdLine(n)).join("\n") : "",
+      "## 頼み\nこの旅の持ち物リストを作ってください。"].filter(Boolean).join("\n\n").slice(0, 24000);
+  }
+  /** 持ち物の並びをそろえる。名前の無い物・同じ名前の 2 つ目は捨てる。need は must・nice・own（知らなければ nice）。 */
+  function normPackItems(list) {
+    const out = [], seen = new Set();
+    for (const x of Array.isArray(list) ? list : []) {
+      if (!x || typeof x !== "object") continue;
+      const name = str(x.name, 40), key = packKey(name);
+      if (!name || seen.has(key)) continue;
+      seen.add(key);
+      const need = PACK_NEEDS.some((n) => n[0] === x.need) ? x.need : "nice";
+      out.push({ id: typeof x.id === "string" && x.id ? x.id.slice(0, 30) : newId() + out.length, name, cat: packCat(str(x.cat, 20))[0], need,
+        qty: str(x.qty, 30), why: str(x.why, 120), done: x.done === true });
+      if (out.length >= PACK_MAX + 40) break;   // AI の分（PACK_MAX）と自分で足した分
+    }
+    return out;
+  }
+  /** 持ち物リストの返事を読む。{ reply: 一言, items }。AI の物は need を must・nice に（own は使わせない）。 */
+  function parsePackReply(text) {
+    const r = readJsonBlock(text);
+    const v = r.value;
+    const list = Array.isArray(v) ? v : v && Array.isArray(v.items) ? v.items : [];
+    const items = normPackItems(list.map((x) => (x && typeof x === "object" ? Object.assign({}, x, { id: "", done: false, need: x.need === "must" ? "must" : "nice" }) : x))).slice(0, PACK_MAX);
+    if (!items.length) throw new Error("AI の返事に持ち物（items）がありませんでした。もう一度押してください");
+    return { reply: r.before.replace(/```[\s\S]*$/, "").trim(), items };
+  }
+  /** 作り直したリスト（fresh）に、前のリスト（old）のチェックと自分で足した物を残す。前の AI の物は fresh に置き換わる。 */
+  function mergePack(old, fresh) {
+    const prev = Array.isArray(old) ? old : [];
+    const own = prev.filter((x) => x && x.need === "own");
+    const ownKeys = new Set(own.map((x) => packKey(x.name)));
+    const done = new Set(prev.filter((x) => x && x.done).map((x) => packKey(x.name)));
+    const list = (Array.isArray(fresh) ? fresh : []).filter((x) => !ownKeys.has(packKey(x.name)))
+      .map((x) => Object.assign({}, x, { done: done.has(packKey(x.name)) }));
+    return [...list, ...own];
+  }
+  /** 自分で足す物。名前が空・同じ名前がもうあるときは null。 */
+  function packAddItem(items, name) {
+    const n = str(name, 40);
+    if (!n || (Array.isArray(items) ? items : []).some((x) => packKey(x.name) === packKey(n))) return null;
+    return { id: newId(), name: n, cat: "other", need: "own", qty: "", why: "", done: false };
+  }
+  function packStats(items) {
+    const l = Array.isArray(items) ? items : [];
+    return { total: l.length, done: l.filter((x) => x.done).length };
+  }
+  /** 画面と書き出しの並び。[{ need, label, icon, count, cats: [{ cat, label, icon, items }] }]（空の塊は出さない）。 */
+  function packGroups(items) {
+    const l = Array.isArray(items) ? items : [];
+    return PACK_NEEDS.map(([need, label, icon]) => {
+      const mine = l.filter((x) => x.need === need);
+      const cats = PACK_CATS.map(([cat, cl, ci]) => ({ cat, label: cl, icon: ci, items: mine.filter((x) => packCat(x.cat)[0] === cat) })).filter((c) => c.items.length);
+      return { need, label, icon, count: mine.length, cats };
+    }).filter((g) => g.count);
+  }
+  /** 持ち物リストを Markdown に（チェックは - [x]）。メールの本文に貼っても読める。 */
+  function packMarkdown(title, items, o) {
+    const s = packStats(items);
+    const out = ["# " + mdLine(title || "旅の予定") + " — 🎒 持ち物", "", "✅ " + s.done + " / " + s.total + " 詰めた"];
+    for (const g of packGroups(items)) {
+      out.push("", "## " + g.icon + " " + g.label);
+      for (const c of g.cats) {
+        if (g.need !== "own") out.push("", "### " + c.icon + " " + c.label);
+        out.push("");
+        for (const x of c.items) out.push("- [" + (x.done ? "x" : " ") + "] " + mdLine(x.name) + (x.qty ? "（" + mdLine(x.qty) + "）" : "") + (x.why ? " — " + mdLine(x.why) : ""));
+      }
+    }
+    if (!s.total) out.push("", "（持ち物はまだありません）");
+    out.push("", "---", "", "たびすけで作った持ち物リスト" + (o && o.today ? "（" + o.today + " に書き出した）" : "") + "。");
+    return out.join("\n") + "\n";
+  }
+  /** 予定の印（持ち物リストを作ったあとに予定が変わったかを見る）。中身の短い要約の数。 */
+  function planSig(plan) {
+    const s = JSON.stringify(plan || null);
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+    return h.toString(36) + "." + s.length.toString(36);
+  }
+
   const api = {
+    PACK_MAX_TOKENS, PACK_MAX, PACK_CATS, PACK_NEEDS, PACK_SYSTEM, PACK_CUT_HINT, packCat, packKey, packUserMessage, normPackItems, parsePackReply, mergePack, packAddItem, packStats, packGroups, packMarkdown, planSig,
     PICK_MAX, pickKey, pickable, resolvePicks, togglePick, pickMessage,
     APP_VERSION, parseSwVersion, shortVersion, SWIPE_MIN, swipeStep, stepId, waitText, clip, waitPct,
     MAX_RESEND, shouldResend, LOST_MESSAGE, chatGroups, currentChat,

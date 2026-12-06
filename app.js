@@ -1,6 +1,6 @@
 // たびすけ（Issue #53）の画面。決まりは core.js（window.CL_TRAVEL）。
 // 設定（API キーを含む）・旅・メモ・写真・ブログは、この端末のブラウザの IndexedDB（crypto_lab_travel）にだけ置く。
-// AI へはこのブラウザから Anthropic の API へ直接送る（予定の欄のメッセージと、ブログを作るときだけ）。「今日」のメモは送らない。
+// AI へはこのブラウザから Anthropic の API へ直接送る（予定の欄のメッセージと、ブログ・持ち物リスト〔#115〕を作るときだけ）。「今日」のメモは送らない。
 "use strict";
 (function () {
   const C = window.CL_TRAVEL;
@@ -341,7 +341,8 @@
 
   // ---- 予定 ----
   // 札: スケジュール・決まったジャンル・予定で足したジャンル（#69）・マップ・名物とメモ
-  const planChips = (p) => [["all", "🗓️ スケジュール"], ...C.planKinds(p).filter((k) => k[0] !== "other").map((k) => [k[0], k[2] + " " + k[1]]), ["map", "🗺️ マップ"], ["more", "🍱 名物・メモ"]];
+  // 「🎒 持ち物」（#115）は名物・メモのあと（いちばん右。左右にはらうと端から回る）
+  const planChips = (p) => [["all", "🗓️ スケジュール"], ...C.planKinds(p).filter((k) => k[0] !== "other").map((k) => [k[0], k[2] + " " + k[1]]), ["map", "🗺️ マップ"], ["more", "🍱 名物・メモ"], ["pack", "🎒 持ち物"]];
   function chipsHtml(list, on, attr) {
     return list.map((c) => '<button type="button" class="chip' + (c[0] === on ? " on" : "") + '" ' + attr + '="' + esc(c[0]) + '">' + esc(c[1]) + "</button>").join("");
   }
@@ -489,6 +490,92 @@
     return '<p class="note cmpHint">ジャンルごと・日ごとの件数と、書いてある円の金額の合計です（候補しか値段の無い項目は、いちばん安い候補で数えます）。</p>' +
       tableHtml("プラン全体の比較の表", "ジャンル", cols, (c) => c.head, rows, (k) => (k === cols.length - 1 ? "sum" : ""));
   }
+  // ---- 持ち物リスト（#115）----
+  // 予定の札「🎒 持ち物」。「🤖 予定から持ち物リストを作る」で、今の予定を AI に送り、旅に合わせた持ち物を挙げてもらう
+  // （❗ 必ず要る物・💡 あったら便利な物を分類ごとに。わけ〔どの予定のためか〕つき）。チェックで詰めた物に印、✍️ 自分で足す、✖ で外す。
+  // 作り直しても、チェックと自分で足した物は残す（C.mergePack）。置き場は旅（trip.pack）。予定を頼む道（askPlan・pend）とは別に動く。
+  // ui.packJob: いま頼んでいる持ち物リスト { tripId, at, state: "wait"・"fail", err }（開いている間だけ覚える）
+  function packHtml(t, p) {
+    const pk = t && t.pack && Array.isArray(t.pack.items) ? t.pack : null;
+    const items = pk ? pk.items : [];
+    const job = ui.packJob || null;
+    const waitAny = !!job && job.state === "wait";
+    const mine = job && job.tripId === t.id ? job : null;
+    const hasAi = items.some((x) => x.need !== "own");
+    let h = '<div class="cmpBar packBar"><button type="button" class="cmpBtn" data-pack="make"' + (waitAny ? " disabled" : "") + ">" +
+      (hasAi ? "🔄 予定に合わせて作り直す" : "🤖 予定から持ち物リストを作る") + "</button>" +
+      (items.length ? mdButtons("pack", "持ち物リスト") : "") + '<p class="note cmpMsg" data-md-msg role="status"></p></div>';
+    if (mine && mine.state === "wait") {
+      h += '<p class="aiSay aiNow packWait" role="status">🤖 AI が予定を読んで、持ち物を考えています… <b data-pack-sec aria-hidden="true">' + esc(C.waitText(Date.now() - mine.at)) + "</b>" +
+        "<small>目安 20 秒〜1 分。ほかの札やタブを見ていても続きます（たびすけを閉じると止まります）。</small></p>";
+    } else if (waitAny) {
+      h += '<p class="note">別の旅の持ち物リストを作っています。終わってから押してください。</p>';
+    } else if (mine && mine.state === "fail") {
+      h += '<p class="aiSay aiFail" role="alert">⚠️ 持ち物リストを作れませんでした: ' + esc(mine.err) + "<small>前のリストとチェックはそのままです。</small></p>";
+    } else if (pk && pk.say) h += '<p class="aiSay">💬 ' + esc(pk.say) + "</p>";
+    if (hasAi && pk.sig && pk.sig !== C.planSig(p) && !(mine && mine.state === "wait")) {
+      h += '<p class="note packStale">🗓️ 持ち物リストを作ったあとに予定が変わりました。「🔄 予定に合わせて作り直す」で合わせられます（チェックと自分で足した物は残ります）。</p>';
+    }
+    if (!items.length && !(mine && mine.state === "wait")) {
+      h += '<div class="empty packEmpty"><p>🎒 まだ持ち物リストがありません。</p>' +
+        "<p>上のボタンを押すと、AI が予定（行き先・日数・季節・温泉やテーマパークなどの予定）を読んで、「❗ 必ず要る物」と「💡 あったら便利な物」を、どの予定のためかを添えて挙げます。</p>" +
+        (settings.apiKey ? "" : '<p class="note">🔑 先に ⚙️ 設定で API キーを入れてください。</p>') + "</div>";
+    }
+    if (items.length) {
+      const s = C.packStats(items), pct = s.total ? Math.round(100 * s.done / s.total) : 0;
+      h += '<div class="packProg"><span>✅ <b>' + s.done + "</b> / " + s.total + " 詰めた</span>" +
+        '<span class="packMeter" role="progressbar" aria-label="詰めた割合" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><span style="width:' + pct + '%"></span></span></div>';
+      h += C.packGroups(items).map((g) => '<h3 class="packNeed n-' + g.need + '">' + g.icon + " " + esc(g.label) + " <small>" + g.count + "</small></h3>" +
+        g.cats.map((c) => (g.need === "own" ? "" : '<h4 class="packCat">' + c.icon + " " + esc(c.label) + "</h4>") +
+          '<ul class="packList">' + c.items.map(packItemHtml).join("") + "</ul>").join("")).join("");
+    }
+    h += '<div class="row packAdd"><input type="text" id="packNew" maxlength="40" enterkeyhint="done" placeholder="持ち物を足す（例: 折りたたみ傘）" aria-label="持ち物を自分で足す">' +
+      '<button type="button" data-pack="add">＋ 足す</button></div>';
+    if (items.length) h += '<div class="row packTools"><button type="button" class="small" data-pack="uncheck">☐ チェックを全部外す</button>' +
+      '<button type="button" class="small danger" data-pack="clear">🗑️ リストを消す</button></div>';
+    h += '<p class="note">AI に送るのは、今の予定（日付・時刻・種類・名前・場所・ひとこと・予定のメモ）と、自分で足した物の名前だけです。ウェブでは調べません。チェックはこの端末にだけ残します。</p>';
+    return h;
+  }
+  function packItemHtml(x) {
+    return '<li class="packItem' + (x.done ? " done" : "") + '"><label><input type="checkbox" data-pack-id="' + esc(x.id) + '"' + (x.done ? " checked" : "") + ">" +
+      '<span class="packName">' + esc(x.name) + (x.qty ? " <small>" + esc(x.qty) + "</small>" : "") + "</span></label>" +
+      (x.why ? '<span class="packWhy">' + esc(x.why) + "</span>" : "") +
+      '<button type="button" class="small packDel" data-pack="del" data-pack-del="' + esc(x.id) + '" aria-label="' + esc(x.name) + 'をリストから外す">✖</button></li>';
+  }
+  async function makePack() {
+    const t = trip(), p = plan();
+    if (!t || !p || (ui.packJob && ui.packJob.state === "wait")) return;
+    if (!settings.apiKey) { ui.packJob = { tripId: t.id, at: Date.now(), state: "fail", err: "🔑 先に ⚙️ 設定で API キーを入れてください" }; renderPlan(); return; }
+    const job = ui.packJob = { tripId: t.id, at: Date.now(), state: "wait", err: "" };
+    const tick = setInterval(() => { for (const el of document.querySelectorAll("[data-pack-sec]")) el.textContent = C.waitText(Date.now() - job.at); }, 1000);
+    if (ui.tab === "plan") renderPlan();
+    try {
+      const own = t.pack && Array.isArray(t.pack.items) ? t.pack.items.filter((x) => x.need === "own") : [];
+      const text = await callAi({ system: C.PACK_SYSTEM, maxTokens: C.PACK_MAX_TOKENS, cutHint: C.PACK_CUT_HINT,
+        messages: [{ role: "user", content: C.packUserMessage(p, own, C.localDate(Date.now())) }] });
+      const r = C.parsePackReply(text);
+      // 待つ間に足した・チェックした物も残す（いまの t.pack と合わせる）
+      t.pack = { items: C.mergePack(t.pack && t.pack.items, r.items), say: r.reply, at: Date.now(), sig: C.planSig(p), model: settings.model };
+      ui.packJob = null;
+      // 残せなくても、届いたリストは開いている間は見せる
+      await saveTrip(t).catch((err) => { $("sendErr").textContent = "持ち物リストをこの端末に残せませんでした（開いている間だけ覚えています）: " + ((err && err.message) || err); });
+    } catch (err) {
+      job.state = "fail";
+      job.err = (err && err.message) || String(err);
+    } finally {
+      clearInterval(tick);
+      if (ui.tab === "plan") renderPlan();
+    }
+  }
+  // 持ち物を変えたら残して、同じ位置のまま出し直す
+  async function savePack(t) {
+    const main = $("main"), top = main.scrollTop;
+    try { await saveTrip(t); $("sendErr").textContent = ""; }
+    catch (err) { $("sendErr").textContent = "持ち物をこの端末に残せませんでした（開いている間だけ覚えています）: " + ((err && err.message) || err); }
+    renderPlan();
+    main.scrollTop = top;
+  }
+
   function renderPlan() {
     renderTripPick();
     const p = plan(), t = trip();
@@ -515,6 +602,8 @@
     } else if (ui.planGenre === "more") {
       h = "<h3>🍱 名物</h3>" + (p.specialties.length ? "<ul>" + p.specialties.map((s) => "<li><b>" + esc(s.name) + "</b> " + esc(s.note) + "</li>").join("") + "</ul>" : '<p class="note">（なし）</p>') +
         "<h3>📝 メモ</h3>" + (p.notes.length ? "<ul>" + p.notes.map((n) => "<li>" + esc(n) + "</li>").join("") + "</ul>" : '<p class="note">（なし）</p>');
+    } else if (ui.planGenre === "pack") {
+      h = packHtml(t, p);
     } else if (ui.planCmp) {
       h = cmpBar(true, ui.planGenre) + compareHtml(p, ui.planGenre) + pickBarHtml(p);
     } else {
@@ -530,8 +619,12 @@
     if (p) h += '<div class="mdOut"><div class="row"><button type="button" data-md="file">📤 Markdown で書き出す</button>' +
       '<button type="button" data-md="copy">📋 文をコピー</button></div>' +
       '<p class="note" id="mdMsg" role="status">' + "予定の全部を Markdown（.md）にします。ファイルはメールに添付でき、コピーした文はメールの本文に貼れます。やりとり・メモ・写真は入れません。" + "</p></div>";
-    if (p) h += '<p class="note">左右にはらうと、スケジュール・スポット・宿などの札を切り替えられます。</p><p class="note">下の欄から AI に直してもらえます（例: 「2 日目の昼を海鮮に」「温泉をまとめたジャンルを足して」）。別の旅は、上の ＋ で新しい旅を作ってから頼むと、予定とやりとりが旅ごとに分かれます。</p>';
+    if (p) h += '<p class="note">左右にはらうと、スケジュール・スポット・宿などの札を切り替えられます。</p><p class="note">下の欄から AI に直してもらえます（例: 「2 日目の昼を海鮮に」「温泉をまとめたジャンルを足して」）。別の旅は、上の ＋ で新しい旅を作ってから頼むと、予定とやりとりが旅ごとに分かれます。</p>' +
+      (ui.planGenre === "pack" ? "" : '<p class="note">🎒 いちばん右の「持ち物」の札で、予定に合わせた持ち物リストを AI に作ってもらえます（<button type="button" class="small" data-g-go="pack">🎒 持ち物を開く</button>）。</p>');
+    // 持ち物の欄に書きかけの文は、作り直しても残す（#115。返事が届いた・チェックした などで中身を作り直すため）
+    const packKeep = $("packNew") ? $("packNew").value : "";
     $("planBody").innerHTML = say + h;
+    if (packKeep && $("packNew")) $("packNew").value = packKeep;
     $("chatBox").hidden = !t || (!t.chat.length && !mine);
     // 送った文は、返事が来る前からやりとりの最後に出す。待っている間は「考え中」、頼めなかったときはそのわけを続ける（#93）
     const now = !mine || mine.state === "done" ? "" : '<p class="bubble me">' + esc(mine.text) + "</p>" + (mine.state === "wait"
@@ -674,6 +767,8 @@
     const o = { today: C.localDate(Date.now()) };
     if (scope === "genre") return { text: C.genreMarkdown(p, ui.planGenre, o), suffix: C.kindLabel(ui.planGenre, p).replace(/^\S+ /, "") };
     if (scope === "cmp") return { text: C.compareMarkdown(p, ui.planGenre, ui.cmpSort, o), suffix: ui.planGenre === "all" ? "全体の比較" : C.kindLabel(ui.planGenre, p).replace(/^\S+ /, "") + "_比較" };
+    // 持ち物リスト（#115）。チェックは - [x]
+    if (scope === "pack") { const t = trip(); return { text: C.packMarkdown(p.title || (t && t.title), t && t.pack ? t.pack.items : [], o), suffix: "持ち物" }; }
     return { text: C.planMarkdown(p, { today: C.localDate(Date.now()) }), suffix: "予定" };
   }
   $("planBody").addEventListener("click", async (e) => {
@@ -719,6 +814,62 @@
       setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
       say("📥 " + name + " を保存しました。メールに添付して送れます");
     } catch (err) { say("書き出せませんでした: " + ((err && err.message) || err)); }
+  });
+  // 持ち物リスト（#115）: 作る・足す・外す・チェックを外す・消す、チェック（詰めた）
+  $("planBody").addEventListener("click", async (e) => {
+    const go = e.target.closest("[data-g-go]");
+    if (go) {
+      // 予定の下の「🎒 持ち物を開く」。札を押したのと同じにして、札の並びの中で見える所へ寄せる
+      ui.planGenre = go.dataset.gGo;
+      renderPlan();
+      $("main").scrollTop = 0;
+      const chips = $("planChips"), on = chips.querySelector(".chip.on");
+      if (on) chips.scrollLeft = Math.max(0, on.offsetLeft - chips.offsetLeft - (chips.clientWidth - on.offsetWidth) / 2);
+      return;
+    }
+    const b = e.target.closest("[data-pack]");
+    const t = trip();
+    if (!b || !t) return;
+    const act = b.dataset.pack;
+    if (act === "make") { makePack(); return; }
+    const pk = t.pack && Array.isArray(t.pack.items) ? t.pack : (t.pack = { items: [] });
+    if (act === "add") {
+      const inp = $("packNew");
+      const it = C.packAddItem(pk.items, inp ? inp.value : "");
+      if (!it) {
+        if (inp && inp.value.trim()) $("sendErr").textContent = "「" + inp.value.trim() + "」はもうリストにあります";
+        if (inp) inp.focus();
+        return;
+      }
+      pk.items = pk.items.concat([it]);
+      if (inp) inp.value = "";
+      await savePack(t);
+      if ($("packNew")) $("packNew").focus();
+      return;
+    }
+    if (act === "del") pk.items = pk.items.filter((x) => x.id !== b.dataset.packDel);
+    else if (act === "uncheck") pk.items = pk.items.map((x) => Object.assign({}, x, { done: false }));
+    else if (act === "clear") {
+      if (!window.confirm("持ち物リストを消しますか？（自分で足した物とチェックも消えます）")) return;
+      t.pack = null;
+    } else return;
+    await savePack(t);
+  });
+  $("planBody").addEventListener("change", (e) => {
+    const c = e.target.closest("[data-pack-id]");
+    const t = trip();
+    if (!c || !t || !t.pack || !Array.isArray(t.pack.items)) return;
+    const x = t.pack.items.find((i) => i.id === c.dataset.packId);
+    if (!x) return;
+    x.done = c.checked;
+    savePack(t).then(() => { const again = document.querySelector('[data-pack-id="' + (window.CSS && CSS.escape ? CSS.escape(x.id) : x.id) + '"]'); if (again) again.focus({ preventScroll: true }); });
+  });
+  // 持ち物の欄で Enter を押したら「＋ 足す」（変換を決める Enter は数えない）
+  $("planBody").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || !e.target || e.target.id !== "packNew") return;
+    e.preventDefault();
+    const b = document.querySelector('[data-pack="add"]');
+    if (b) b.click();
   });
   $("planChips").addEventListener("keydown", (e) => {
     const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
