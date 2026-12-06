@@ -7,7 +7,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v18";
+  const APP_VERSION = "crypto_lab_travel-v19";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -165,9 +165,12 @@
     ["spot", "スポット", "📍"],
     ["meal", "ごはん", "🍚"],
     ["snack", "おやつ", "🍡"],
+    ["bath", "お風呂", "♨️"],     // 銭湯・スーパー銭湯・日帰り温泉（#99）
+    ["event", "イベント", "🎉"],  // 祭り・ライブ・展示・季節の催しなど、日や期間の決まったもの（#99）
     ["hotel", "宿", "🏨"],
-    ["other", "そのほか", "📝"]
+    ["other", "そのほか", "📝"]   // いつも最後に置く（planKinds・findKind が最後を「そのほか」として使う）
   ];
+  const OTHER_KIND = KINDS[KINDS.length - 1];
   const KIND_IDS = KINDS.map((k) => k[0]);
   // 予定ごとに足せるジャンル（#69）。AI がやりとりの中で、まとめて見たほうがよい塊（例: 温泉めぐり・お土産）を足す。
   // id は英小文字で始まる英数字と _（20 字まで）。決まったジャンルと札の名前（all・map・more・compare）とは重ねない。8 つまで。
@@ -192,9 +195,9 @@
   /** その予定で使えるジャンル（決まった KINDS の「そのほか」の前に、予定で足したもの）。 */
   function planKinds(plan) {
     const extra = extraKinds(plan);
-    return extra.length ? [...KINDS.slice(0, 5), ...extra, KINDS[5]] : KINDS;
+    return extra.length ? [...KINDS.slice(0, -1), ...extra, OTHER_KIND] : KINDS;
   }
-  function findKind(id, plan) { return planKinds(plan).find((x) => x[0] === id) || KINDS[5]; }
+  function findKind(id, plan) { return planKinds(plan).find((x) => x[0] === id) || OTHER_KIND; }
   function kindLabel(id, plan) { const k = findKind(id, plan); return k[2] + " " + k[1]; }
   function kindIcon(id, plan) { return findKind(id, plan)[2]; }
 
@@ -205,6 +208,8 @@
     ["snack", "おやつ", "🍡"],
     ["spot", "スポット", "📍"],
     ["move", "交通", "🚃"],
+    ["bath", "お風呂", "♨️"],
+    ["event", "イベント", "🎉"],
     ["hotel", "宿", "🏨"],
     ["map", "マップ", "🗺️"],
     ["compare", "予定と実際", "⚖️"]
@@ -226,17 +231,18 @@
     "あなたは旅の予定を作り、利用者のメッセージに合わせて直す係です。",
     "返事は、はじめに利用者への短い一言（3 行まで）を書き、そのあとに予定の全体を 1 つの ```json の囲みで返してください。予定を変えないときも全体を返します。",
     "JSON の形:",
-    '{"title":"旅のタイトル","startDate":"YYYY-MM-DD か空","genres":[{"id":"onsen","name":"温泉","icon":"♨️"}],"days":[{"date":"YYYY-MM-DD か空","label":"1 日目 京都","items":[',
-    '{"time":"HH:MM","end":"HH:MM か空","kind":"move|spot|meal|snack|hotel|other か genres の id","title":"名前","place":"地図で探せる場所の名前","lat":35.0,"lng":135.7,',
+    '{"title":"旅のタイトル","startDate":"YYYY-MM-DD か空","genres":[{"id":"gift","name":"お土産","icon":"🎁"}],"days":[{"date":"YYYY-MM-DD か空","label":"1 日目 京都","items":[',
+    '{"time":"HH:MM","end":"HH:MM か空","kind":"move|spot|meal|snack|bath|event|hotel|other か genres の id","title":"名前","place":"地図で探せる場所の名前","lat":35.0,"lng":135.7,',
     '"hours":"営業時間","price":"目安の値段","note":"ひとこと・名物・注意","options":[{"name":"候補","price":"目安の値段（分かれば）","note":"ひとこと"}]}]}],',
     '"specialties":[{"name":"名物","note":"どこで食べられるか"}],"notes":["持ち物や予約などのメモ"]}',
     "決まり:",
     "- 利用者のメモ（タイトル・日数・行きたい所・ホテル・交通など）に無い所は、あなたが補う。朝・昼・晩のごはんは kind meal にし、候補を options に 2〜3 つ挙げる。おやつは kind snack。",
+    "- 銭湯・スーパー銭湯・日帰り温泉は kind bath（入浴料を price、営業時間を hours に。宿の大浴場は宿の項目の note に書く）。祭り・花火・ライブ・展示・季節の催し・朝市など、日や期間の決まった催しは kind event（開催の期間か時間を hours に、入場料を price に）。",
     "- 観光スポットには営業時間（hours）を、交通（kind move）には乗り物・乗る駅・降りる駅・かかる時間を note に書く。ホテルは kind hotel。",
     "- 画面で同じジャンルの項目を表にして比べるので、値段（price）は「1,200 円」「1 泊 15,000 円」「無料」のように円の金額で書く（分かる範囲で。候補の price も同じ）。",
     "- 時刻は 24 時間の HH:MM。各日の items は時刻の順。lat・lng は分かる範囲のおおよそ（分からなければ省く）。",
     "- 営業時間・値段は変わることがあるので、確かでないものは note に「要確認」と書く。",
-    "- genres は、決まった種類（交通・スポット・ごはん・おやつ・宿・そのほか）とは別に、まとめて見たほうがよい塊（例: 温泉めぐり・お土産・美術館・体験）があるときに足すジャンル。利用者に頼まれたとき、または同じ塊の項目が 3 つ以上あるときだけ足し、その項目の kind にその id を使う。id は英小文字で始まる英数字と _（20 字まで。move・spot・meal・snack・hotel・other・all・map・more・compare は使わない）、name は 6 字くらいまでの日本語、icon は絵文字 1 つ。8 つまで。要らなければ genres は空の配列。今の予定にある genres は、利用者が消してと書かない限り残す。",
+    "- genres は、決まった種類（交通・スポット・ごはん・おやつ・お風呂・イベント・宿・そのほか）とは別に、まとめて見たほうがよい塊（例: お土産・美術館・体験）があるときに足すジャンル。お風呂・温泉とイベントは決まった種類（bath・event）を使い、genres には足さない。利用者に頼まれたとき、または同じ塊の項目が 3 つ以上あるときだけ足し、その項目の kind にその id を使う。id は英小文字で始まる英数字と _（20 字まで。move・spot・meal・snack・bath・event・hotel・other・all・map・more・compare は使わない）、name は 6 字くらいまでの日本語、icon は絵文字 1 つ。8 つまで。要らなければ genres は空の配列。今の予定にある genres は、利用者が消してと書かない限り残す。",
     "- 旅の日付（startDate・date）は、利用者がメモかやりとりで書いた日付だけを使う（「来週の土曜」などは、メッセージの「今日の日付」から数える）。書かれていなければ、今日などの日付を作らずに startDate と date を空にし、返事の一言で「旅はいつからですか？（例: 12/20 から 2 泊）」のように日付を聞く（#70）。日付が分かったら startDate に入れる。",
     "- 利用者が直してほしいと書いた所だけを変え、ほかは残す。",
     "- 画面の文は日本語。"
@@ -617,7 +623,7 @@
   }
 
   // ---- 比較の表（#98）----
-  // 予定の札（交通・宿・ごはん・おやつ・スポット・予定で足したジャンル）で「⚖️ 比べる」を押すと、そのジャンルの項目を
+  // 予定の札（交通・宿・ごはん・おやつ・お風呂・イベント・スポット・予定で足したジャンル）で「⚖️ 比べる」を押すと、そのジャンルの項目を
   // 1 つの列ずつ横に並べた表にする。行は 日時・場所・営業時間・値段・候補・ひとこと。値段は円の金額を読めたものだけで比べる。
   /** 値段の文から、最初の円の金額（数）。「1,200 円」「¥3,000」「1.5 万円」「2 千円〜」「無料」。読めなければ null。 */
   function priceYen(s) {
