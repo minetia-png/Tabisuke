@@ -185,8 +185,10 @@
     // 検索が長いと、サーバーが途中で止めて（pause_turn）続きを待つ。止まった返事をそのまま付けて 2 回まで続きを頼む。
     // 返事が出力の上限で切れたら（max_tokens）、そこまでの文を付けて続きを頼み、つなぐ（C.MAX_CONTINUE 回まで。#94）
     let resends = 0;   // 画面が隠れた間に通信が切れて、送り直した回数（#95）
+    let searches = [];   // ウェブで調べた語（書きながら受け取る間に o.onStream へ渡す。#100）
     for (;;) {
-      const r = C.buildRequest(settings, Object.assign({}, o, { messages }));
+      const r = C.buildRequest(settings, Object.assign({}, o, { messages, stream: true }));
+      const sr = C.streamReader();
       // ほかのアプリへ切り替えている間に通信が切れたら、戻ってきてから同じ頼みを送り直す（#95。ゲーム工房の #74 を元にした 2026-12-05）
       let hid = document.hidden;
       const onHide = () => { if (document.hidden) hid = true; };
@@ -194,9 +196,26 @@
       let res, v, lost = null;
       try {
         res = await fetch(r.url, { method: "POST", headers: r.headers, body: JSON.stringify(r.body), credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" });
-        try { v = await res.json(); } catch (e) {
-          if (res.ok && hid) lost = e;   // 返事を読んでいる途中で切れた
-          else v = {};
+        if (!res.ok) {
+          try { v = await res.json(); } catch (e) { v = {}; }
+        } else {
+          // 書きながら受け取る（#100）。届いた分ごとに、そこまでの文と調べている語を o.onStream に渡す（返事の一言を先に出す）
+          const before = text, seen = searches;
+          const tell = () => { if (o.onStream) { searches = seen.concat(sr.searches()); o.onStream({ text: before + sr.text(), searches }); } };
+          if (res.body && res.body.getReader) {
+            const rd = res.body.getReader(), dec = new TextDecoder();
+            for (;;) {
+              const { done: end, value } = await rd.read();   // 読んでいる途中で切れたら投げる（下の catch で lost）
+              if (end) break;
+              sr.push(dec.decode(value, { stream: true }));
+              tell();
+            }
+            sr.push(dec.decode());
+          } else sr.push(await res.text());
+          sr.end();
+          tell();
+          if (!sr.stopped() && !sr.error()) throw new Error("返事の途中で通信が切れました");
+          v = sr.message();
         }
       } catch (e) {
         lost = e;
@@ -218,6 +237,8 @@
         spend = { usd: spend.usd + C.costOf(r.body.model, v.usage), calls: spend.calls + 1 };
         await put("kv", spend, "spend").catch(() => {});   // 使った額を残せなくても、届いた返事は捨てない（#82）
       }
+      // 書いている途中で API がエラーを返した（混み合っている など。#100）
+      if (res.ok && sr.error()) throw new Error("AI の返事が途中でエラーになりました: " + sr.error() + "。少し待って、もう一度送ってください");
       if (!res.ok) {
         const hint = r.body.tools ? "（ウェブで調べるのに対応していないモデルか、組織の設定で検索が止められているときは、⚙️ 設定の「ウェブで調べる」を切ると送れます）" : "";
         throw new Error("AI の返事がエラーでした（" + res.status + "）: " + ((v.error && v.error.message) || "（説明なし）") + hint);
@@ -509,7 +530,10 @@
       '<p class="acWhat">「' + esc(C.clip(m.text, 60)) + "」</p>" +
       '<p class="acTitle">' + (done ? "予定ができました" : "AI が予定を" + verb + "います") + "</p>" +
       '<ol class="acSteps" aria-label="進み具合"><li class="ok">📨 送った</li><li class="' + (done ? "ok" : "on") + '">' + (m.search ? "🔎 調べて" + verb + "いる" : "🗓️ " + verb + "いる") + '</li><li class="' + (done ? "ok" : "") + '">✅ できた</li></ol>' +
-      '<div class="acBar" title="かかった時間からの目安（本当の進み具合ではありません）"><span data-ai-bar style="width:' + (done ? 100 : C.waitPct(ms, m.search ? 70 : 40)) + '%"></span></div>' +
+      // 返事の一言（書きながら受け取った分。#100）と、いま何をしているか。pendLive が書き換える
+      (done ? "" : '<p class="acSay" data-ai-say aria-hidden="true"' + (m.say ? "" : " hidden") + ">" + (m.say ? "💬 " + esc(m.say) : "") + "</p>" +
+        '<p class="acLive" data-ai-live aria-hidden="true"' + (liveText(m) ? "" : " hidden") + ">" + esc(liveText(m)) + "</p>") +
+      '<div class="acBar" title="かかった時間と書いた項目の数からの目安"><span data-ai-bar style="width:' + (done ? 100 : barPct(m)) + '%"></span></div>' +
       '<p class="acTime"><b data-ai-sec aria-hidden="true">' + esc(C.waitText(ms)) + '</b> <span class="acHint">' + (done ? "" : m.search ? "目安 1〜3 分" : "目安 30 秒〜2 分") + "</span></p>" +
       (extra.length ? '<p class="acExtra">' + extra.map(esc).join("<br>") + "</p>" : "") +
       (done ? "" : '<p class="note acNote">止まってはいません。ほかのタブや札を見ていても続きます。ほかのアプリへ切り替えて通信が切れたら、戻ったときに送り直します（たびすけを閉じると止まります）。</p>') +
@@ -698,13 +722,39 @@
     f.className = "aiFloat " + st;
     f.innerHTML = st === "wait"
       ? '<span class="afIcon" aria-hidden="true">🤖</span><span class="afText">AI が予定を' + (pend.isNew ? "作って" : "直して") + 'います <b data-ai-sec aria-hidden="true">' + esc(C.waitText(Date.now() - pend.at)) + "</b></span>" +
-        '<span class="afGo">見る ▸</span><span class="afBar" aria-hidden="true"><span data-ai-bar style="width:' + C.waitPct(Date.now() - pend.at, pend.search ? 70 : 40) + '%"></span></span>'
+        '<span class="afGo">見る ▸</span><span class="afBar" aria-hidden="true"><span data-ai-bar style="width:' + barPct(pend) + '%"></span></span>'
       : st === "done" ? '<span class="afIcon" aria-hidden="true">✅</span><span class="afText">予定ができました</span><span class="afGo">見る ▸</span>'
         : '<span class="afIcon" aria-hidden="true">⚠️</span><span class="afText">AI に頼めませんでした</span><span class="afGo">見る ▸</span>';
   }
+  // 目安の棒（%）。かかった秒からの目安と、予定を直すときは書いた項目の数 ÷ 前の予定の項目の数（#100）の大きいほう
+  function barPct(m) {
+    const t = C.waitPct(Date.now() - m.at, m.search ? 70 : 40);
+    return m.writing && m.prevItems ? Math.max(t, Math.min(95, Math.round(20 + 75 * m.items / m.prevItems))) : t;
+  }
+  // 書きながら受け取った分（#100）。返事の一言と、いま何をしているか（調べている語・書いた日と項目の数）
+  function liveText(m) {
+    if (m.writing) return "✍️ 予定を書いています: " + (m.days ? m.days + " 日目" : "はじめ") + "・項目 " + m.items + (m.prevItems ? "（前の予定は " + m.prevItems + "）" : "");
+    if (m.searches && m.searches.length) return "🔎 調べています（" + m.searches.length + " 回目）: " + C.clip(m.searches[m.searches.length - 1], 40);
+    return "";
+  }
+  // カードの一言・様子・棒だけを書き換える（書きながら受け取るたびに予定の全部を作り直さない。0.3 秒に 1 回まで）
+  let liveAt = 0, liveTimer = null;
+  function pendLive() {
+    if (liveTimer) return;
+    const wait = Math.max(0, 300 - (Date.now() - liveAt));
+    liveTimer = setTimeout(() => {
+      liveTimer = null;
+      liveAt = Date.now();
+      if (!pend || pend.state !== "wait") return;
+      for (const el of document.querySelectorAll("[data-ai-say]")) { el.textContent = pend.say ? "💬 " + pend.say : ""; el.hidden = !pend.say; }
+      const l = liveText(pend);
+      for (const el of document.querySelectorAll("[data-ai-live]")) { el.textContent = l; el.hidden = !l; }
+      for (const el of document.querySelectorAll("[data-ai-bar]")) el.style.width = barPct(pend) + "%";
+    }, wait);
+  }
   function pendTick() {
     if (!pend || pend.state !== "wait") return;
-    const ms = Date.now() - pend.at, s = C.waitText(ms), w = C.waitPct(ms, pend.search ? 70 : 40) + "%";
+    const ms = Date.now() - pend.at, s = C.waitText(ms), w = barPct(pend) + "%";
     for (const el of document.querySelectorAll("[data-ai-sec]")) el.textContent = s;
     for (const el of document.querySelectorAll("[data-ai-bar]")) el.style.width = w;
     syncAiTab();
@@ -737,6 +787,13 @@
       // 調べものの続き・通信が切れて送り直したことも、待ちのカードに出す（#95）
       onPause: (n) => { if (job && pend === job && job.state === "wait") { job.pauses = n; renderPlan(); } },
       onResend: (n) => { if (job && pend === job && job.state === "wait") { job.resent = n; renderPlan(); } },
+      // 書きながら受け取った分から、返事の一言・調べている語・書いた日と項目の数を待ちのカードに出す（#100）
+      onStream: (s) => {
+        if (!job || pend !== job || job.state !== "wait") return;
+        const g = C.planProgress(s.text);
+        Object.assign(job, { say: g.say, writing: g.writing, days: g.days, items: g.items, searches: s.searches });
+        pendLive();
+      },
       messages: [{ role: "user", content: C.planUserMessage(t.plan, t.chat, text, C.localDate(Date.now())) }]
     });
     const r = C.parsePlanReply(reply.text);
@@ -1177,7 +1234,8 @@
     try {
       const t = await ensureTrip();
       job = pend = { tripId: t.id, text, at: Date.now(), state: "wait", err: "", seen: false, restored: false,
-        isNew: !t.plan, search: C.searchOn(settings), more: 0, pauses: 0, resent: 0, showDone: false };
+        isNew: !t.plan, search: C.searchOn(settings), more: 0, pauses: 0, resent: 0, showDone: false,
+        say: "", writing: false, days: 0, items: 0, searches: [], prevItems: t.plan ? t.plan.days.reduce((n, d) => n + d.items.length, 0) : 0 };
       $("msg").value = "";
       $("msg").dispatchEvent(new Event("input"));
       pendTimer = setInterval(pendTick, 1000);

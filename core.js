@@ -7,7 +7,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v20";
+  const APP_VERSION = "crypto_lab_travel-v21";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -41,7 +41,92 @@
         "anthropic-version": "2023-06-01",
         "anthropic-dangerous-direct-browser-access": "true"
       },
-      body: Object.assign({ model: s.model, max_tokens: o.maxTokens, system: o.system, messages: o.messages }, o.tools && o.tools.length ? { tools: o.tools } : {})
+      // 指示文は毎回同じなので、取り置き（prompt caching）の印を付ける（#100）。続き・調べものの続きを頼むときに読み直しが速く・安くなる。
+      // 短すぎて取り置けないときは、印は無視されるだけ。stream は書きながら受け取る（#100。返事の一言・調べている語・進み具合を先に出す）
+      body: Object.assign({ model: s.model, max_tokens: o.maxTokens, system: systemBlocks(o.system), messages: o.messages },
+        o.tools && o.tools.length ? { tools: o.tools } : {}, o.stream ? { stream: true } : {})
+    };
+  }
+  function systemBlocks(text) {
+    return typeof text === "string" && text ? [{ type: "text", text, cache_control: { type: "ephemeral" } }] : text;
+  }
+
+  // ---- 返事を書きながら受け取る（#100）----
+  // Messages API の stream（Server-Sent Events）を読み、stream で無いときと同じ形の返事（content・stop_reason・usage）に組み立てる。
+  // 途中でも、そこまでの文（text）と、ウェブで調べている語（searches）が分かる。チャットの画面が速く見えるのは、この書きながら出す形のため。
+  function streamReader() {
+    let buf = "", msg = { content: [], stop_reason: null, usage: {} }, stopped = false, error = null;
+    const partial = {};
+    const searches = [];
+    function onEvent(ev) {
+      if (!ev || typeof ev.type !== "string") return;
+      const b = msg.content[ev.index];
+      switch (ev.type) {
+        case "message_start":
+          if (ev.message) msg = Object.assign({}, ev.message, { content: [], usage: Object.assign({}, ev.message.usage) });
+          break;
+        case "content_block_start":
+          msg.content[ev.index] = JSON.parse(JSON.stringify(ev.content_block || {}));
+          if (msg.content[ev.index].type === "text" && typeof msg.content[ev.index].text !== "string") msg.content[ev.index].text = "";
+          if ("input" in msg.content[ev.index]) partial[ev.index] = "";
+          break;
+        case "content_block_delta": {
+          const d = ev.delta || {};
+          if (!b) break;
+          if (d.type === "text_delta") b.text = (b.text || "") + (d.text || "");
+          else if (d.type === "input_json_delta") partial[ev.index] = (partial[ev.index] || "") + (d.partial_json || "");
+          else if (d.type === "citations_delta" && d.citation) (b.citations = b.citations || []).push(d.citation);
+          break;
+        }
+        case "content_block_stop":
+          if (b && ev.index in partial) {
+            if (partial[ev.index]) { try { b.input = JSON.parse(partial[ev.index]); } catch (e) { /* 読めなければ始めの形のまま */ } }
+            delete partial[ev.index];
+            if (b.type === "server_tool_use" && b.name === "web_search" && b.input && typeof b.input.query === "string") searches.push(b.input.query.slice(0, 120));
+          }
+          break;
+        case "message_delta":
+          if (ev.delta && "stop_reason" in ev.delta) msg.stop_reason = ev.delta.stop_reason;
+          if (ev.usage) for (const k of Object.keys(ev.usage)) if (ev.usage[k] !== null && ev.usage[k] !== undefined) msg.usage[k] = ev.usage[k];
+          break;
+        case "message_stop": stopped = true; break;
+        case "error": error = (ev.error && ev.error.message) || "（説明なし）"; break;
+      }
+    }
+    function eat(block) {
+      const data = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).replace(/^ /, "")).join("\n");
+      if (!data) return;
+      try { onEvent(JSON.parse(data)); } catch (e) { /* 読めない行は飛ばす */ }
+    }
+    return {
+      /** 受け取った文字の塊を足す（途中で切れた行は次の塊とつなぐ）。 */
+      push(chunk) {
+        buf += String(chunk).replace(/\r\n?/g, "\n");
+        let k;
+        while ((k = buf.indexOf("\n\n")) >= 0) { eat(buf.slice(0, k)); buf = buf.slice(k + 2); }
+      },
+      /** 終わり。残りを読む。 */
+      end() { if (buf.trim()) eat(buf); buf = ""; },
+      message() { return Object.assign({}, msg, { content: msg.content.filter(Boolean) }); },
+      text() { return msg.content.map((b) => (b && b.type === "text" && typeof b.text === "string" ? b.text : "")).join(""); },
+      searches() { return searches.slice(); },
+      stopped() { return stopped; },
+      error() { return error; }
+    };
+  }
+
+  /** 書いている途中の予定の返事から、はじめの一言（say）と、書き終えた日（days）・項目（items）の数を数える（#100）。 */
+  function planProgress(text) {
+    text = String(text || "");
+    // JSON の書き出しは囲み（```）か、囲みを付けずに { から書き始めたとき
+    let k = text.indexOf("```");
+    if (k < 0 && /^\s*\{/.test(text)) k = text.indexOf("{");
+    const json = k >= 0 ? text.slice(k) : "";
+    return {
+      say: (k >= 0 ? text.slice(0, k) : text).replace(/`+\s*$/, "").trim(),
+      writing: k >= 0,
+      days: (json.match(/"label"\s*:/g) || []).length,
+      items: (json.match(/"kind"\s*:/g) || []).length
     };
   }
 
@@ -928,7 +1013,7 @@
     const a = Array.from(String(text == null ? "" : text).replace(/\s+/g, " ").trim());
     return a.length > n ? a.slice(0, n).join("") + "…" : a.join("");
   }
-  /** 待っている間の目安の棒の長さ（%。#95）。返事の進み具合は分からない（最後にまとめて来る）ので、かかった秒からの目安。
+  /** 待っている間の目安の棒の長さ（%。#95）。調べものの間は進み具合が分からないので、かかった秒からの目安（予定を直すときは、書いた項目の数でも進める。#100）。
       3% から始まり、tau 秒で約 61%、95% より先へは進まない（ゲーム工房の作っている間のカードと同じ形）。 */
   function waitPct(ms, tau) {
     const s = Math.max(0, (Number(ms) || 0) / 1000), t = Number(tau) > 0 ? Number(tau) : 60;
@@ -962,7 +1047,7 @@
   const api = {
     APP_VERSION, parseSwVersion, shortVersion, SWIPE_MIN, swipeStep, stepId, waitText, clip, waitPct,
     MAX_RESEND, shouldResend, LOST_MESSAGE, chatGroups, currentChat,
-    ENDPOINT, PLAN_MAX_TOKENS, BLOG_MAX_TOKENS, MAX_MESSAGE, DEFAULT_MODEL, MODELS, validModel, validKey, buildRequest, readReply, readJsonBlock,
+    ENDPOINT, PLAN_MAX_TOKENS, BLOG_MAX_TOKENS, MAX_MESSAGE, DEFAULT_MODEL, MODELS, validModel, validKey, buildRequest, streamReader, planProgress, readReply, readJsonBlock,
     MAX_CONTINUE, CONTINUE_PROMPT, CUT_MESSAGE, PLAN_CUT_HINT, BLOG_CUT_HINT, continueMessages, joinContinuation,
     SEARCH_MAX_USES, SEARCH_USD, WEB_SEARCH_TOOL, searchOn, safeUrl, readSources,
     TRACK_INTERVALS, TRACK_DEFAULT, TRACK_MAX, trackOn, trackMinutes, trackDue, addTrack, trackOfDay, trackTrip,

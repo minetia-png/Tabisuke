@@ -98,6 +98,10 @@ main { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-
 .acHint { color: #5b6f6c; font-size: 12px; margin-left: 4px; }
 .acExtra { margin: 6px 0 0; font-size: 13px; color: #14695d; font-weight: 700; }
 .acNote { margin: 6px 0 0; }
+/* 書きながら受け取った返事の一言と、いまの様子（#100） */
+.acSay { margin: 0 0 8px; padding: 8px 10px; border-radius: 10px; background: #fff; border: 1px solid #cfe9e3; text-align: left; font-size: 14px; overflow-wrap: anywhere; white-space: pre-line; }
+.acLive { margin: 0 0 8px; font-size: 13px; color: #14695d; overflow-wrap: anywhere; }
+.acSay[hidden], .acLive[hidden] { display: none; }
 .aiCard.done { border-color: #2f9e5a; background: #eef8ef; }
 .aiCard.done .acTitle::after { content: none; }
 .aiCard.done .acBot, .aiCard.done .acPen, .aiCard.done .acSteps li { animation: none; }
@@ -127,7 +131,8 @@ main { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-
 @media (prefers-color-scheme: dark) {
   .aiCard { background: #17302c; border-color: #5fd3bf; }
   .acWhat, .acHint { color: #9fbcb6; }
-  .acTitle, .acExtra { color: #7fd6c6; }
+  .acTitle, .acExtra, .acLive { color: #7fd6c6; }
+  .acSay { background: #1f423c; border-color: #2f5a52; color: #e6f2ef; }
   .acSteps li, .acBar { background: #1f423c; color: #9fbcb6; }
   .aiCard.done { background: #16352a; border-color: #4fbf7a; }
   .aiFloat { background: #17302c; color: #7fd6c6; border-bottom-color: #5fd3bf; }
