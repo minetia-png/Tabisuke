@@ -7,7 +7,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v23";
+  const APP_VERSION = "crypto_lab_travel-v24";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -122,11 +122,15 @@
     let k = text.indexOf("```");
     if (k < 0 && /^\s*\{/.test(text)) k = text.indexOf("{");
     const json = k >= 0 ? text.slice(k) : "";
+    // 変わった日だけを返す形（#103）なら、いま書いている日の番号（n）も
+    const ns = json.match(/"n"\s*:\s*(\d+)/g) || [];
     return {
       say: (k >= 0 ? text.slice(0, k) : text).replace(/`+\s*$/, "").trim(),
       writing: k >= 0,
       days: (json.match(/"label"\s*:/g) || []).length,
-      items: (json.match(/"kind"\s*:/g) || []).length
+      items: (json.match(/"kind"\s*:/g) || []).length,
+      patch: /"patch"\s*:\s*true/.test(json),
+      dayNo: ns.length ? +ns[ns.length - 1].replace(/\D/g, "") : 0
     };
   }
 
@@ -314,14 +318,22 @@
 
   const PLAN_SYSTEM = [
     "あなたは旅の予定を作り、利用者のメッセージに合わせて直す係です。",
-    "返事は、はじめに利用者への短い一言（3 行まで）を書き、そのあとに予定の全体を 1 つの ```json の囲みで返してください。予定を変えないときも全体を返します。",
-    "JSON の形:",
+    "返事は、はじめに利用者への短い一言（3 行まで）を書き、そのあとに予定を 1 つの ```json の囲みで返してください。囲みの中は、予定の全体か、変わった所だけ（下の「変わった所だけを返す形」）のどちらかです。",
+    "全体の JSON の形:",
     '{"title":"旅のタイトル","startDate":"YYYY-MM-DD か空","genres":[{"id":"gift","name":"お土産","icon":"🎁"}],"days":[{"date":"YYYY-MM-DD か空","label":"1 日目 京都","items":[',
     '{"time":"HH:MM","end":"HH:MM か空","kind":"move|spot|meal|snack|bath|event|hotel|other か genres の id","title":"名前","place":"地図で探せる場所の名前","lat":35.0,"lng":135.7,',
     '"hours":"営業時間","openDays":"営業日・定休日","price":"目安の値段","note":"ひとこと・名物・注意","shows":[{"time":"HH:MM","name":"ショー・パレード"}],',
     '"options":[{"name":"候補","mode":"train|shinkansen|bus|plane|ship|car|taxi|walk|bike か空","from":"乗る所・貸出の場所","to":"降りる所・返却の場所","depart":"HH:MM","arrive":"HH:MM","minutes":80,',
     '"price":"目安の値段","hours":"営業時間","openDays":"営業日・定休日","timetable":["HH:MM"],"note":"ひとこと"}]}]}],',
     '"specialties":[{"name":"名物","note":"どこで食べられるか"}],"notes":["持ち物や予約などのメモ"]}',
+    // 変わった日だけを返させる（#103）。返事の時間の多くは書き出す長さで決まるので、日数分の 1 くらいに縮む
+    "変わった所だけを返す形（今の予定があり、直す所が一部の日だけのときはこちらを使う。返事が短くなり、早く届く）:",
+    '{"patch":true,"days":[{"n":2,"label":"2 日目 京都","items":[…その日の全部の項目…]}],"title":"変えたときだけ","specialties":[…変えたときだけ…]}',
+    '- "patch":true を囲みのいちばん初めに書く。days には変えた日だけを書き、変えない日は書かない。予定を変えないときは {"patch":true} だけ。',
+    "- n は今の予定の各日に付けた日の番号（1 から）。返す日には同じ n を必ず付け、番号を取り違えない。その日の date・label も今の予定と同じに書く（変えたときはその値）。",
+    "- 返す日は、変えない項目も含めて、その日の項目を全部書く（その日は丸ごと置き換わる）。日の項目を全部消すときは \"items\":[] と書く。",
+    "- title・startDate・genres・specialties・notes は、変えたときだけ書く（書いたものは丸ごと置き換わる。消すときは \"\" か [] を書く）。書かなければ今のまま。",
+    "- 次のときはこの形を使わず、全体を返す: 今の予定が無い・日を足す・日を消す・日の順を入れ替える・旅の日付をずらす・全部を作り直す・半分より多くの日が変わる。",
     "決まり:",
     "- 利用者のメモ（タイトル・日数・行きたい所・ホテル・交通など）に無い所は、あなたが補う。朝・昼・晩のごはんは kind meal にし、候補を options に 2〜3 つ挙げる。おやつは kind snack。",
     "- 銭湯・スーパー銭湯・日帰り温泉は kind bath（入浴料を price、営業時間を hours に。宿の大浴場は宿の項目の note に書く）。祭り・花火・ライブ・展示・季節の催し・朝市など、日や期間の決まった催しは kind event（開催の期間か時間を hours に、入場料を price に）。",
@@ -456,19 +468,63 @@
     return [
       today ? "## 今日の日付\n" + today + "（「来週」などを日付にするときだけ使う。旅の日付ではない）" : "",
       "## 今の予定",
-      plan && plan.days && plan.days.length ? "```json\n" + JSON.stringify(compactJson(plan)) + "\n```" : "（まだ無い。下のメッセージから新しく作る）",
+      plan && plan.days && plan.days.length ? "```json\n" + JSON.stringify(numberDays(compactJson(plan))) + "\n```" : "（まだ無い。下のメッセージから新しく作る）",
       recent ? "## 最近のやりとり\n" + recent : "",
       "## 利用者のメッセージ",
       message
     ].filter(Boolean).join("\n\n");
   }
 
-  /** 予定の返事を読む。{ reply: 一言, plan } */
-  function parsePlanReply(text) {
+  /** 送る予定の各日の先頭に日の番号 n（1 から）を付ける（#103）。変わった日だけを返すとき、AI がどの日かを取り違えないように。 */
+  function numberDays(c) {
+    if (c && Array.isArray(c.days)) c.days = c.days.map((d, i) => Object.assign({ n: i + 1 }, d));
+    return c;
+  }
+
+  // 変わった所だけの返事（{"patch":true, days:[{n, …}]}。#103）で、丸ごと置き換える上の欄
+  const PATCH_KEYS = ["title", "startDate", "genres", "specialties", "notes"];
+  /** 今の予定（prev）に、変わった所だけの返事（v）を重ねた予定（まだそろえていない形）と、変えた日の位置（0 から）を返す。
+      日の番号が今の予定に無い・同じ日が 2 度・日付がどの日とも合わないときは投げる（予定は変えない）。
+      日付が別の日と合うときは、番号の取り違えとみなしてその日に置く。 */
+  function mergePlanPatch(prev, v) {
+    if (!prev || !Array.isArray(prev.days) || !prev.days.length) throw new Error("今の予定が無いのに、AI が変わった日だけを返しました。予定は変えていません。もう一度送ってください");
+    const out = JSON.parse(JSON.stringify(prev));
+    for (const k of PATCH_KEYS) if (Object.prototype.hasOwnProperty.call(v, k)) out[k] = v[k];
+    const changed = [];
+    for (const d of Array.isArray(v.days) ? v.days : []) {
+      if (!d || typeof d !== "object") continue;
+      const n = num(d.n);
+      let i = n !== null && n === Math.round(n) ? n - 1 : -1;
+      if (i < 0 || i >= prev.days.length) throw new Error("AI の返事の日の番号（" + (d.n === undefined || d.n === null ? "なし" : str(String(d.n), 10)) + "）が今の予定に無い日でした。予定は変えていません。日を足す・消すときは、そう書いてもう一度送ってください");
+      const date = ymd(d.date);
+      if (date && dayDate(prev, i) && dayDate(prev, i) !== date) {
+        const j = prev.days.findIndex((x, k) => dayDate(prev, k) === date);
+        if (j < 0) throw new Error("AI の返事の " + n + " 日目の日付（" + date + "）が今の予定のどの日とも合いませんでした。予定は変えていません。日付を変えるときは、そう書いてもう一度送ってください");
+        i = j;
+      }
+      if (changed.includes(i)) throw new Error("AI の返事に同じ日（" + (i + 1) + " 日目）が 2 度ありました。予定は変えていません。もう一度送ってください");
+      const day = Object.assign({}, d);
+      delete day.n;
+      // 書いていない欄は今の日のまま（空の欄は省いて返すため）
+      if (!str(day.label, 60)) day.label = prev.days[i].label;
+      if (!date) day.date = prev.days[i].date;
+      if (!Array.isArray(day.items)) day.items = prev.days[i].items;
+      out.days[i] = day;
+      changed.push(i);
+    }
+    return { plan: out, changed: changed.sort((a, b) => a - b) };
+  }
+
+  /** 予定の返事を読む。{ reply: 一言, plan, patch: 変わった所だけの返事だったか, changed: 変えた日の位置（0 から） }。
+      prev は今の予定（変わった所だけの返事を重ねる。#103） */
+  function parsePlanReply(text, prev) {
     const r = readJsonBlock(text);
-    const plan = normPlan(r.value);
+    const v = r.value;
+    const patch = !!(v && typeof v === "object" && v.patch === true);
+    const m = patch ? mergePlanPatch(prev, v) : null;
+    const plan = normPlan(m ? m.plan : v);
     if (!plan.days.length) throw new Error("AI の返事に日ごとの予定（days）がありませんでした");
-    return { reply: r.before.replace(/```[\s\S]*$/, "").trim(), plan };
+    return { reply: r.before.replace(/```[\s\S]*$/, "").trim(), plan, patch, changed: m ? m.changed : [] };
   }
 
   /** 日の日付。date が無ければ startDate から数える。どちらも無ければ ""。 */
@@ -1109,7 +1165,7 @@
       "- 項目の time・end・place・price・hours をその案に合わせる。交通は title（区間）をそのままにし、time・end を案の出発・到着にする。宿・ごはんなどは title も案の名前にする。",
       "- 時刻や場所が変わって前後の項目（移動・ごはん・チェックイン）がつながらなくなったら、つながるように時刻や交通を組み直す。",
       "- 選んだ案どうしがぶつかるときは選んだ案を優先し、ぶつかった所と直した所を返事の一言で知らせる。",
-      "- ほかの所はできるだけ残す。");
+      "- ほかの所はできるだけ残す。変わるのが一部の日だけなら、変わった所だけを返す形（\"patch\":true）で返す（#103）。");
     const more = str(extra, 1000);
     if (more) lines.push("ほかに頼むこと: " + more);
     return lines.join("\n").slice(0, MAX_MESSAGE);
@@ -1123,7 +1179,7 @@
     MAX_CONTINUE, CONTINUE_PROMPT, CUT_MESSAGE, PLAN_CUT_HINT, BLOG_CUT_HINT, continueMessages, joinContinuation,
     SEARCH_MAX_USES, SEARCH_USD, WEB_SEARCH_TOOL, searchOn, safeUrl, readSources,
     TRACK_INTERVALS, TRACK_DEFAULT, TRACK_MAX, trackOn, trackMinutes, trackDue, addTrack, trackOfDay, trackTrip,
-    KINDS, GENRES, RESERVED_IDS, normGenres, planKinds, planGenres, kindLabel, kindIcon, PLACEHOLDERS, PLAN_SYSTEM, PLAN_SEARCH_NOTE, PLAN_NOSEARCH_NOTE, planSystem, normPlan, compactJson, planUserMessage, parsePlanReply,
+    KINDS, GENRES, RESERVED_IDS, normGenres, planKinds, planGenres, kindLabel, kindIcon, PLACEHOLDERS, PLAN_SYSTEM, PLAN_SEARCH_NOTE, PLAN_NOSEARCH_NOTE, planSystem, normPlan, compactJson, numberDays, mergePlanPatch, planUserMessage, parsePlanReply,
     dayDate, hasDates, addDays, localDate, localTime, pickDay, toMin, nowIndex, itemKey, compare, diffLabel,
     project, mapUrl, routeUrl, readExif,
     BLOG_SYSTEM, newRecords, blogContent, parseBlogReply, esc, blogHtml, exportHtml, mdLine, planMarkdown, planFileName, priceYen, compareCols, yenText,

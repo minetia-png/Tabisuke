@@ -785,10 +785,12 @@
   // 目安の棒（%）。かかった秒からの目安と、予定を直すときは書いた項目の数 ÷ 前の予定の項目の数（#100）の大きいほう
   function barPct(m) {
     const t = C.waitPct(Date.now() - m.at, m.search ? 70 : 40);
-    return m.writing && m.prevItems ? Math.max(t, Math.min(95, Math.round(20 + 75 * m.items / m.prevItems))) : t;
+    // 変わった日だけを書いているとき（#103）は全体の長さが分からないので、秒からの目安だけ
+    return m.writing && m.prevItems && !m.patch ? Math.max(t, Math.min(95, Math.round(20 + 75 * m.items / m.prevItems))) : t;
   }
   // 書きながら受け取った分（#100）。返事の一言と、いま何をしているか（調べている語・書いた日と項目の数）
   function liveText(m) {
+    if (m.writing && m.patch) return "✍️ 変わった日だけを書いています: " + (m.dayNo ? m.dayNo + " 日目" : "はじめ") + "・項目 " + m.items;
     if (m.writing) return "✍️ 予定を書いています: " + (m.days ? m.days + " 日目" : "はじめ") + "・項目 " + m.items + (m.prevItems ? "（前の予定は " + m.prevItems + "）" : "");
     if (m.searches && m.searches.length) return "🔎 調べています（" + m.searches.length + " 回目）: " + C.clip(m.searches[m.searches.length - 1], 40);
     return "";
@@ -847,15 +849,17 @@
       onStream: (s) => {
         if (!job || pend !== job || job.state !== "wait") return;
         const g = C.planProgress(s.text);
-        Object.assign(job, { say: g.say, writing: g.writing, days: g.days, items: g.items, searches: s.searches });
+        Object.assign(job, { say: g.say, writing: g.writing, days: g.days, items: g.items, patch: g.patch, dayNo: g.dayNo, searches: s.searches });
         pendLive();
       },
       messages: [{ role: "user", content: C.planUserMessage(t.plan, t.chat, text, C.localDate(Date.now())) }]
     });
-    const r = C.parsePlanReply(reply.text);
+    // 変わった日だけの返事（#103）は今の予定に重ねる
+    const r = C.parsePlanReply(reply.text, t.plan);
     t.plan = r.plan;
     t.title = r.plan.title;
-    const ai = { role: "assistant", text: r.reply || "予定を直しました。", at: Date.now() };
+    const fallback = r.patch ? (r.changed.length ? r.changed.map((i) => (i + 1) + " 日目").join("・") + "を直しました。" : "予定は変えていません。") : "予定を直しました。";
+    const ai = { role: "assistant", text: r.reply || fallback, at: Date.now() };
     if (reply.sources.length) ai.sources = reply.sources;
     // どの予定のやりとりかを残す（予定の名前。やりとりを予定ごとにまとめるのに使う。#95）
     ai.plan = r.plan.title;
