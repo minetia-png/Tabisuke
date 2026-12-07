@@ -109,7 +109,7 @@
         <button type="button" id="checkVer">🔄 最新か確かめる</button>
       </div>
       <p id="verMsg" class="note"></p>
-      <p class="note">AI に送るのは、予定の欄に書いたメッセージと今の予定、ブログを作るときのその日の予定・メモ・小さくした写真・時刻・位置（メモ・写真に付いた位置）、持ち物リストを作るときの今の予定と自分で足した持ち物の名前だけです。「今日」のメモは、ブログを作るまで送りません。自動で記録した足あとは送りません。</p>
+      <p class="note">AI に送るのは、予定の欄に書いたメッセージと今の予定、ブログを作るときのその日の予定・メモ・小さくした写真・時刻・位置（メモ・写真に付いた位置）、持ち物リストを作るときの今の予定と自分で足した持ち物の名前、精算で読み取るときの選んだ画像（送る前に確かめます）だけです。「今日」のメモは、ブログを作るまで送りません。自動で記録した足あとは送りません。</p>
       <button type="button" id="resetAll" class="danger resetRow">全部消して初期化する</button>
     </section>
   </main>
@@ -130,6 +130,9 @@
     <input type="file" id="camInput" accept="image/*" capture="environment" hidden>
     <input type="file" id="fileInput" accept="image/*" multiple hidden>
   </form>
+  <!-- 精算（#116）のレシート・予約画面の写し。撮る（1 枚）・読み込む（何枚でも） -->
+  <input type="file" id="costCamInput" accept="image/*" capture="environment" hidden>
+  <input type="file" id="costFileInput" accept="image/*" multiple hidden>
 
   <nav class="tabs" data-screen="travel.tabs">
     <button type="button" data-tab="plan" class="on" aria-label="予定"><span class="tabIcon" aria-hidden="true">🗓️</span><span class="tabName">予定</span></button>

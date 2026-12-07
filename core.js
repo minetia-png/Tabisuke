@@ -7,7 +7,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v25";
+  const APP_VERSION = "crypto_lab_travel-v26";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -263,7 +263,8 @@
   const KIND_IDS = KINDS.map((k) => k[0]);
   // 予定ごとに足せるジャンル（#69）。AI がやりとりの中で、まとめて見たほうがよい塊（例: 温泉めぐり・お土産）を足す。
   // id は英小文字で始まる英数字と _（20 字まで）。決まったジャンルと札の名前（all・map・more・compare・pack〔持ち物。#115〕）とは重ねない。8 つまで。
-  const RESERVED_IDS = [...KIND_IDS, "all", "map", "more", "compare", "pack"];
+  // cost は「💴 精算」の札（#116）
+  const RESERVED_IDS = [...KIND_IDS, "all", "map", "more", "compare", "pack", "cost"];
   const MAX_CUSTOM_GENRES = 8;
   function normGenres(list) {
     const out = [];
@@ -1302,7 +1303,172 @@
     return h.toString(36) + "." + s.length.toString(36);
   }
 
+  // ---- 精算（#116）----
+  // 予定の札「💴 精算」。ごはん・駐車場・スーパーのレシートや、宿の予約画面の写しなどの画像を、使う人の API キーで 1 枚ずつ AI に送り、
+  // 日付・時刻・店・種類・合計・品目を読み取ってもらう。読んだ値は「確かめ待ち」の下書きにして、人が直して「残す」を押したものだけを数える。
+  // 送るのは選んだ画像と読み方の指示だけ（予定・メモ・ほかの記録は送らない）。置き場は旅（trip.costs）と、画像は photos（この端末）。
+  // 数えるのは自分の旅の費用だけ（割り勘はしない。#116 の返事「おすすめで」）。
+  const COST_MAX_TOKENS = 3000;
+  const COST_MAX = 300;          // 1 つの旅に残す記録の数
+  const COST_ITEMS_MAX = 40;     // 1 枚の品目の数
+  // 費用の種類。4 つ目は、予定の値段と比べるときに数える予定のジャンル（予定で足したジャンルは「そのほか」に数える）
+  const COST_CATS = [
+    ["meal", "ごはん・おやつ", "🍚", ["meal", "snack"]],
+    ["move", "交通・駐車場", "🚃", ["move"]],
+    ["hotel", "宿", "🏨", ["hotel"]],
+    ["fun", "観光・入場・お風呂", "🎟️", ["spot", "event", "bath"]],
+    ["shop", "買い物・お土産", "🛒", []],
+    ["other", "そのほか", "💴", ["other"]]   // いつも最後（costCat が知らない種類をここにする）
+  ];
+  function costCat(id) { return COST_CATS.find((c) => c[0] === id) || COST_CATS[COST_CATS.length - 1]; }
+  /** 予定のジャンルを費用の種類に。予定で足したジャンルは other。 */
+  function costCatOfKind(kind) { const c = COST_CATS.find((x) => x[3].includes(kind)); return c ? c[0] : "other"; }
+  const COST_SYSTEM = [
+    "あなたは旅の費用を記録する係です。送られた 1 枚の画像（レシート・領収書・駐車場の精算書・切符・予約サイトや宿の予約画面の写しなど）から、払った費用を読み取ってください。",
+    "返事は 1 つの ```json の囲みだけで返してください（前後に文を書かない）。",
+    '{"date":"YYYY-MM-DD","time":"HH:MM","store":"店・施設の名前","cat":"meal|move|hotel|fun|shop|other","total":1234,"items":[{"name":"品の名前","yen":300}],"note":"ひとこと"}',
+    "決まり:",
+    "- total は実際に払った合計（税込・割引のあと）を円の数で。お預かり・お釣り・ポイントの残りは total にしない。予約画面なら支払う（支払った）合計。",
+    "- cat は meal（ごはん・カフェ・おやつ・飲み物）、move（電車・バス・タクシー・飛行機・船・レンタカー・ガソリン・駐車場・高速道路）、hotel（宿泊・宿の追加の料金）、fun（観光地・施設の入場・体験・イベント・お風呂）、shop（スーパー・コンビニ・お土産・買い物）、other（そのほか）。",
+    "- items は品目と金額（円の数）。" + COST_ITEMS_MAX + " まで。多いときはまとめてよい。読めない金額は yen を省く。",
+    "- note には、払い方（現金・カードなど種類だけ）・泊数・人数・駐車した時間など、あとで見て分かる短い一言（40 字まで）。",
+    "- 書かない物: カードの番号・会員番号・予約番号・電話番号・住所・人の名前・メールアドレス。",
+    "- 日付・時刻が画像に無ければ省く。年が無ければ省かずに、月日だけ分かることを note に書き、date は省く。",
+    "- 円でない通貨なら、total と yen は省き、note に通貨と金額を書く。",
+    "- 費用の分かる画像でなければ、total を省き、note にわけを書く。",
+    "- 値の無い欄は書かずに省く。文は日本語。"
+  ].join("\n");
+  const COST_CUT_HINT = "もう一度読むか、手で入れてください";
+  /** 金額（円）を数に。数・「1,200」「¥1,200」「1,200 円」。読めなければ null。 */
+  function yenNum(x) {
+    if (typeof x === "number") return isFinite(x) ? Math.round(x) : null;
+    const t = String(x == null ? "" : x).replace(/[０-９．，]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[−－]/g, "-").replace(/\s+/g, "");
+    if (!t) return null;
+    const y = priceYen(t);
+    if (y !== null) return t[0] === "-" ? -y : y;   // 値引き（-100 円）
+    const m = /^-?[\d,]+(?:\.\d+)?$/.exec(t);
+    return m ? Math.round(parseFloat(t.replace(/,/g, ""))) : null;
+  }
+  function normCostItems(list) {
+    const out = [];
+    for (const x of Array.isArray(list) ? list : []) {
+      if (!x || typeof x !== "object") continue;
+      const name = str(x.name, 60);
+      if (!name) continue;
+      out.push({ name, yen: yenNum(x.yen) });
+      if (out.length >= COST_ITEMS_MAX) break;
+    }
+    return out;
+  }
+  /** 1 つの費用の記録をそろえる。draft は確かめ待ち（合計に数えない）。 */
+  function normCost(x) {
+    const v = x && typeof x === "object" ? x : {};
+    return {
+      id: typeof v.id === "string" && v.id ? v.id.slice(0, 30) : newId(),
+      date: ymd(v.date), time: hhmm(v.time), store: str(v.store, 60), cat: costCat(str(v.cat, 20))[0],
+      total: yenNum(v.total), items: normCostItems(v.items), note: str(v.note, 200),
+      photoId: typeof v.photoId === "string" ? v.photoId.slice(0, 30) : "",
+      draft: v.draft === true, at: typeof v.at === "number" && isFinite(v.at) ? v.at : Date.now(),
+      src: v.src === "ai" ? "ai" : "hand"
+    };
+  }
+  /** 画像を読む頼み（画像と短い頼みだけ。予定やほかの記録は入れない）。b64 は base64 の JPEG。 */
+  function costContent(b64) {
+    return [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: String(b64 || "") } },
+      { type: "text", text: "この画像の費用を読み取ってください。" }];
+  }
+  /** 読み取りの返事を、記録の欄（date・time・store・cat・total・items・note）に。JSON が無ければ投げる。 */
+  function parseCostReply(text) {
+    const v = readJsonBlock(text).value;
+    if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("AI の返事に読み取った値がありませんでした。" + COST_CUT_HINT);
+    const c = normCost(v);
+    return { date: c.date, time: c.time, store: c.store, cat: c.cat, total: c.total, items: c.items, note: c.note };
+  }
+  /** 品目を、直す欄の文（1 行に「品の名前 金額」）に。 */
+  function costItemsText(items) {
+    return (Array.isArray(items) ? items : []).map((x) => mdLine(x.name) + (x.yen !== null && x.yen !== undefined ? " " + x.yen : "")).join("\n");
+  }
+  /** 直す欄の文から品目に。行の終わりの数（「1,200」「¥1,200」「1200円」）を金額、前を名前に。 */
+  function parseCostItemsText(text) {
+    const out = [];
+    for (const raw of String(text || "").split(/\n/)) {
+      const line = raw.replace(/[ \t　]+/g, " ").trim();
+      if (!line) continue;
+      const m = /^(.*?)[\s:：]*([¥￥]?-?[\d,０-９，]+(?:\.\d+)?\s*円?)$/.exec(line);
+      const name = m && m[1].trim() ? m[1].trim() : line;
+      out.push({ name, yen: m && m[1].trim() ? yenNum(m[2]) : null });
+    }
+    return normCostItems(out);
+  }
+  /** 日付の札の名前。予定の日なら「1 日目」など、ほかは日付、無ければ「日付なし」。 */
+  function costDayLabel(plan, date) {
+    if (!date) return "日付なし";
+    const days = plan && Array.isArray(plan.days) ? plan.days : [];
+    const i = days.findIndex((d, k) => dayDate(plan, k) === date);
+    return i >= 0 ? (days[i].label || (i + 1) + " 日目") : "旅の日のほか";
+  }
+  /** 精算のまとめ。確かめ待ち（draft）は数えない。
+      返すのは { total, count, unknown（金額の無い記録の数）, drafts, planTotal（予定の値段の合計。無ければ null）,
+      cats: [{ id, label, icon, yen, count, plan（予定の値段。無ければ null） }]（記録か予定の値段のある種類だけ）,
+      days: [{ date, label, yen, count, list }]（日付の順。日付なしは最後。list は時刻の順） } */
+  function costSummary(costs, plan) {
+    const all = (Array.isArray(costs) ? costs : []).filter((c) => c && typeof c === "object");
+    const list = all.filter((c) => !c.draft);
+    const ps = plan && Array.isArray(plan.days) ? planSummary(plan) : null;
+    const planYen = {};
+    if (ps) ps.kinds.forEach((k, i) => {
+      const c = ps.kindTotal[i];
+      if (c.count > c.unknown) { const id = costCatOfKind(k[0]); planYen[id] = (planYen[id] || 0) + c.yen; }
+    });
+    const cats = COST_CATS.map(([id, label, icon]) => {
+      const mine = list.filter((c) => costCat(c.cat)[0] === id);
+      return { id, label, icon, yen: mine.reduce((s, c) => s + (c.total || 0), 0), count: mine.length, plan: id in planYen ? planYen[id] : null };
+    }).filter((c) => c.count || c.plan !== null);
+    const byDate = new Map();
+    for (const c of list) { const k = c.date || ""; if (!byDate.has(k)) byDate.set(k, []); byDate.get(k).push(c); }
+    const days = [...byDate.keys()].sort((a, b) => (!a) - (!b) || a.localeCompare(b)).map((date) => {
+      const l = byDate.get(date).slice().sort((a, b) => toMin(a.time) - toMin(b.time) || a.at - b.at);
+      return { date, label: costDayLabel(plan, date), yen: l.reduce((s, c) => s + (c.total || 0), 0), count: l.length, list: l };
+    });
+    const planTotal = Object.keys(planYen).length ? Object.values(planYen).reduce((s, y) => s + y, 0) : null;
+    return { total: list.reduce((s, c) => s + (c.total || 0), 0), count: list.length, unknown: list.filter((c) => c.total === null).length,
+      drafts: all.length - list.length, planTotal, cats, days };
+  }
+  /** 予定との差の文。「+1,200 円」「−300 円」「±0 円」。どちらかが無ければ ""。 */
+  function diffYen(actual, planned) {
+    if (actual === null || actual === undefined || planned === null || planned === undefined) return "";
+    const d = Math.round(actual - planned);
+    return (d > 0 ? "+" : d < 0 ? "−" : "±") + Math.abs(d).toLocaleString("en-US") + " 円";
+  }
+  /** 金額の文（0 は「0 円」。yenText は 0 を「無料」と書くので、合計ではこちらを使う）。 */
+  function sumYen(n) { return n === null || n === undefined || !isFinite(n) ? "" : Math.round(n).toLocaleString("en-US") + " 円"; }
+  /** 精算を Markdown に（合計・種類ごとの表・日ごとの一覧と品目）。 */
+  function costMarkdown(title, costs, plan, o) {
+    const s = costSummary(costs, plan);
+    const out = ["# " + mdLine(title || "旅の予定") + " — 💴 精算", "", "合計: **" + sumYen(s.total) + "**（" + s.count + " 件" + (s.unknown ? "。金額の無い記録 " + s.unknown + " 件" : "") + "）"];
+    if (s.planTotal !== null) out.push("", "予定の値段の合計: " + sumYen(s.planTotal) + "（差 " + diffYen(s.total, s.planTotal) + "）");
+    if (!s.count) out.push("", "（費用の記録はまだありません）");
+    else {
+      out.push("", "## 種類ごと", "", ...mdTable(["種類", "実際", "件数", "予定", "差"],
+        s.cats.map((c) => [c.icon + " " + c.label, sumYen(c.yen), c.count + " 件", c.plan === null ? "" : sumYen(c.plan), diffYen(c.yen, c.plan)])));
+      out.push("", "## 日ごと");
+      for (const d of s.days) {
+        out.push("", "### " + mdLine(d.label) + (d.date ? "（" + mdDate(d.date) + "）" : "") + " — " + sumYen(d.yen), "");
+        for (const c of d.list) {
+          const k = costCat(c.cat);
+          out.push("- " + (c.time ? c.time + " " : "") + k[2] + " " + (mdLine(c.store) || k[1]) + " — " + (c.total === null ? "金額なし" : sumYen(c.total)) + (c.note ? "（" + mdLine(c.note) + "）" : ""));
+          for (const x of c.items) out.push("  - " + mdLine(x.name) + (x.yen !== null ? " " + sumYen(x.yen) : ""));
+        }
+      }
+    }
+    if (s.drafts) out.push("", "確かめ待ちの " + s.drafts + " 件は入れていません。");
+    out.push("", "---", "", "たびすけで作った精算" + (o && o.today ? "（" + o.today + " に書き出した）" : "") + "。予定の値段は予定に書いてある円の金額です。");
+    return out.join("\n") + "\n";
+  }
+
   const api = {
+    COST_MAX_TOKENS, COST_MAX, COST_ITEMS_MAX, COST_CATS, COST_SYSTEM, COST_CUT_HINT, costCat, costCatOfKind, yenNum, normCostItems, normCost, costContent, parseCostReply,
+    costItemsText, parseCostItemsText, costDayLabel, costSummary, diffYen, sumYen, costMarkdown,
     PACK_MAX_TOKENS, PACK_MAX, PACK_CATS, PACK_NEEDS, PACK_SYSTEM, PACK_CUT_HINT, packCat, packKey, packUserMessage, normPackItems, parsePackReply, mergePack, packAddItem, packStats, packGroups, packMarkdown, planSig,
     PICK_MAX, pickKey, pickable, resolvePicks, togglePick, pickMessage,
     APP_VERSION, parseSwVersion, shortVersion, SWIPE_MIN, swipeStep, stepId, waitText, clip, waitPct,
