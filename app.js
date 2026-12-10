@@ -340,7 +340,7 @@
   });
 
   // ---- 予定 ----
-  // 札: スケジュール・決まったジャンル・予定で足したジャンル（#69）・マップ・名物とメモ
+  // 札: スケジュール・決まったジャンル・予定で追加したジャンル（#69）・マップ・名物とメモ
   // 「🎒 持ち物」（#115）は名物・メモのあと、「💴 精算」（#116）はそのあと（いちばん右。左右にはらうと端から回る）
   const planChips = (p) => [["all", "🗓️ スケジュール"], ...C.planKinds(p).filter((k) => k[0] !== "other").map((k) => [k[0], k[2] + " " + k[1]]), ["map", "🗺️ マップ"], ["more", "🍱 名物・メモ"], ["pack", "🎒 持ち物"], ["cost", "💴 精算"]];
   function chipsHtml(list, on, attr) {
@@ -529,8 +529,8 @@
         g.cats.map((c) => (g.need === "own" ? "" : '<h4 class="packCat">' + c.icon + " " + esc(c.label) + "</h4>") +
           '<ul class="packList">' + c.items.map(packItemHtml).join("") + "</ul>").join("")).join("");
     }
-    h += '<div class="row packAdd"><input type="text" id="packNew" maxlength="40" enterkeyhint="done" placeholder="持ち物を足す（例: 折りたたみ傘）" aria-label="持ち物を自分で足す">' +
-      '<button type="button" data-pack="add">＋ 足す</button></div>';
+    h += '<div class="row packAdd"><input type="text" id="packNew" maxlength="40" enterkeyhint="done" placeholder="持ち物を追加（例: 折りたたみ傘）" aria-label="持ち物を自分で足す">' +
+      '<button type="button" data-pack="add">＋ 追加</button></div>';
     if (items.length) h += '<div class="row packTools"><button type="button" class="small" data-pack="uncheck">☐ チェックを全部外す</button>' +
       '<button type="button" class="small danger" data-pack="clear">🗑️ リストを消す</button></div>';
     h += '<p class="note">AI に送るのは、今の予定（日付・時刻・種類・名前・場所・ひとこと・予定のメモ）と、自分で足した物の名前だけです。ウェブでは調べません。チェックはこの端末にだけ残します。</p>';
@@ -589,13 +589,13 @@
     const mine = job && job.tripId === t.id ? job : null;
     const s = C.costSummary(costs, p);
     let h = '<div class="cmpBar costBar"><button type="button" class="cmpBtn" data-cost="cam">📷 レシートを撮る</button>' +
-      '<button type="button" data-cost="file">🖼️ 画像から読む</button><button type="button" class="small" data-cost="hand">✍️ 手で足す</button>' +
+      '<button type="button" data-cost="file">🖼️ 画像から読む</button><button type="button" class="small" data-cost="hand">✍️ 手で追加</button>' +
       (s.count ? mdButtons("cost", "精算") : "") + '<p class="note cmpMsg" data-md-msg role="status"></p></div>';
     if (mine && mine.state === "wait") {
       h += '<p class="aiSay aiNow costWait" role="status">🤖 AI が画像を読んでいます… ' + mine.k + " / " + mine.n + ' 枚 <b data-cost-sec aria-hidden="true">' + esc(C.waitText(Date.now() - mine.at)) + "</b>" +
         "<small>1 枚 10〜30 秒ほど。ほかの札やタブを見ていても続きます（たびすけを閉じると止まります）。</small></p>";
     } else if (job && job.state === "wait") {
-      h += '<p class="note">別の旅の画像を読んでいます。終わってから足してください。</p>';
+      h += '<p class="note">別の旅の画像を読んでいます。終わってから追加してください。</p>';
     } else if (mine && mine.state === "fail") {
       h += '<p class="aiSay aiFail" role="alert">⚠️ ' + esc(mine.err) + "<small>画像は「確かめ待ち」に残しました。手で入れるか、🔄 でもう一度読めます。</small></p>";
     }
@@ -619,7 +619,7 @@
         '<li><span class="ccName">' + c.icon + " " + esc(c.label) + "</span>" +
         '<span class="ccBar" aria-hidden="true"><span style="width:' + Math.round(100 * Math.max(0, c.yen) / max) + '%"></span>' + (c.plan !== null ? '<i style="left:' + Math.round(100 * c.plan / max) + '%" title="予定の値段"></i>' : "") + "</span>" +
         '<span class="ccYen"><b>' + esc(C.sumYen(c.yen)) + "</b><small>" + c.count + " 件" + (c.plan !== null ? "・予定 " + esc(C.sumYen(c.plan)) + " " + esc(C.diffYen(c.yen, c.plan)) : "") + "</small></span></li>").join("") + "</ul>" +
-        (s.planTotal !== null ? '<p class="note">細い縦の線は、予定に書いてある値段の合計です（予定で足したジャンルは「そのほか」に数えます）。</p>' : "");
+        (s.planTotal !== null ? '<p class="note">細い縦の線は、予定に書いてある値段の合計です（予定で追加したジャンルは「そのほか」に数えます）。</p>' : "");
       // 日ごと
       h += '<h3 class="costHead">🗓️ 日ごと</h3>' + s.days.map((d) => '<div class="costDay"><p class="cdHead"><b>' + esc(d.label) + "</b>" + (d.date ? " <small>" + esc(d.date) + "</small>" : "") +
         '<span class="cdSum">' + esc(C.sumYen(d.yen)) + "<small>" + d.count + " 件</small></span></p>" +
@@ -702,7 +702,7 @@
   async function addCostImages(files, camera) {
     const t = trip();
     if (!t || !files.length) return;
-    if (ui.costJob && ui.costJob.state === "wait") { $("sendErr").textContent = "画像を読んでいます。終わってから足してください"; return; }
+    if (ui.costJob && ui.costJob.state === "wait") { $("sendErr").textContent = "画像を読んでいます。終わってから追加してください"; return; }
     if (costsOf(t).length + files.length > C.COST_MAX) { $("sendErr").textContent = "1 つの旅に残せる費用の記録は " + C.COST_MAX + " 件までです"; return; }
     const send = !!settings.apiKey && window.confirm("選んだ " + files.length + " 枚の画像を AI（Anthropic）に送って、日付・店・金額・品目を読み取ります。\n送るのは画像だけで、予定・メモ・ほかの記録は送りません。\nよいですか？（やめると、画像を付けた下書きにして手で入れられます）");
     t.costs = costsOf(t);
@@ -771,7 +771,7 @@
     if (!b || !t) return;
     const act = b.dataset.cost, id = b.dataset.costId;
     if (act === "cam" || act === "file") {
-      if (ui.costJob && ui.costJob.state === "wait") { $("sendErr").textContent = "画像を読んでいます。終わってから足してください"; return; }
+      if (ui.costJob && ui.costJob.state === "wait") { $("sendErr").textContent = "画像を読んでいます。終わってから追加してください"; return; }
       $(act === "cam" ? "costCamInput" : "costFileInput").click();
       return;
     }
@@ -1282,7 +1282,7 @@
     if (ui.dayTrip !== tripId) { ui.dayTrip = tripId; ui.day = C.pickDay(p, C.localDate(Date.now())); ui.genre = 0; resetIdx(); }
     if (ui.day >= p.days.length) ui.day = 0;
   }
-  // めくるジャンルは予定ごと（予定で足したジャンルが入る。#69）。予定を直して数が減ったら「いま」へ
+  // めくるジャンルは予定ごと（予定で追加したジャンルが入る。#69）。予定を直して数が減ったら「いま」へ
   // いちばん後ろに「ブログ」のカードを足す（#77）。「いま」から右へはらうと 1 回で着く。
   // id を # で始めて、予定で足すジャンルの id（英小文字で始まる）と重ならないようにする
   const BLOG_GENRE = ["#blog", "ブログ", "✍️"];
@@ -1969,7 +1969,7 @@
     b.type = "button";
     b.id = "updateBar";
     b.className = "updateBar";
-    b.textContent = "🆕 新しい版があります。押すと更新します";
+    b.textContent = "🆕 新しいバージョンがあります。押すと更新します";
     b.addEventListener("click", () => location.reload());
     document.body.appendChild(b);
   }
