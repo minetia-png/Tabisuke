@@ -10,7 +10,7 @@
   const M = typeof module !== "undefined" && module.exports ? require("./claude_models.js") : root.CL_CLAUDE;
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v28";
+  const APP_VERSION = "crypto_lab_travel-v29";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -1184,7 +1184,7 @@
   // 予定の札「🎒 持ち物」で、今の予定（日付・時刻・種類・名前・場所・ひとこと）を AI に送り、旅に合わせた持ち物を挙げてもらう。
   // 「❗ 必ず要る」「💡 あったら便利」と、利用者が「✍️ 自分で足した物」に分け、分類ごとに並べる。置き場は旅（trip.pack）。
   // チェック（詰めた）と自分で足した物はこの端末にだけ置く。ウェブでは調べない（季節と行き先から AI が考える）。
-  const PACK_MAX_TOKENS = 4000;
+  const PACK_MAX_TOKENS = 6000;   // 考える分もここから使うので、返事の長さより多めに取る
   const PACK_MAX = 80;
   const PACK_CATS = [
     ["papers", "書類・お金", "🎫"],
@@ -1316,7 +1316,7 @@
   // 日付・時刻・店・種類・合計・品目を読み取ってもらう。読んだ値は「確かめ待ち」の下書きにして、人が直して「残す」を押したものだけを数える。
   // 送るのは選んだ画像と読み方の指示だけ（予定・メモ・ほかの記録は送らない）。置き場は旅（trip.costs）と、画像は photos（この端末）。
   // 数えるのは自分の旅の費用だけ（割り勘はしない。#116 の返事「おすすめで」）。
-  const COST_MAX_TOKENS = 3000;
+  const COST_MAX_TOKENS = 6000;   // 考える分もここから使うので、返事の長さより多めに取る
   const COST_MAX = 300;          // 1 つの旅に残す記録の数
   const COST_ITEMS_MAX = 40;     // 1 枚の品目の数
   // 費用の種類。4 つ目は、予定の値段と比べるときに数える予定のジャンル（予定で足したジャンルは「そのほか」に数える）
