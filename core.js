@@ -6,8 +6,11 @@
 (function (root) {
   "use strict";
 
+  // モデルの系統と版（claude_models.js）。画面では系統を選び、送る時にいちばん新しい版にする
+  const M = typeof module !== "undefined" && module.exports ? require("./claude_models.js") : root.CL_CLAUDE;
+
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v27";
+  const APP_VERSION = "crypto_lab_travel-v28";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -23,12 +26,12 @@
   const PLAN_MAX_TOKENS = 12000;
   const BLOG_MAX_TOKENS = 6000;
   const MAX_MESSAGE = 4000;
-  const DEFAULT_MODEL = "claude-sonnet-5-5";
+  const DEFAULT_MODEL = M.DEFAULT_LINE;
   const MODELS = [
-    ["claude-sonnet-5-5", "Sonnet 5.5（既定。出来と値段のつり合い）"],
-    ["claude-haiku-5-5", "Haiku 5.5（安くて速い）"],
-    ["claude-opus-5-5", "Opus 5.5（丁寧。高い）"],
-    ["claude-fable-5-2", "Fable 5.2（いちばん高性能。いちばん高い）"]
+    ["sonnet", "Sonnet（既定。出来と値段のつり合い）"],
+    ["haiku", "Haiku（安くて速い）"],
+    ["opus", "Opus（丁寧。高い）"],
+    ["fable", "Fable（いちばん高性能。いちばん高い）"]
   ];
 
   function validModel(m) { return typeof m === "string" && m.length > 0 && m.length <= 100 && /^[A-Za-z0-9._-]+$/.test(m); }
@@ -80,6 +83,8 @@
           if (!b) break;
           if (d.type === "text_delta") b.text = (b.text || "") + (d.text || "");
           else if (d.type === "input_json_delta") partial[ev.index] = (partial[ev.index] || "") + (d.partial_json || "");
+          else if (d.type === "thinking_delta") b.thinking = (b.thinking || "") + (d.thinking || "");   // 止まった返事の続きでは、考えも署名も受け取ったまま返す
+          else if (d.type === "signature_delta") b.signature = (b.signature || "") + (d.signature || "");
           else if (d.type === "citations_delta" && d.citation) (b.citations = b.citations || []).push(d.citation);
           break;
         }
@@ -1050,15 +1055,13 @@
       ...(blogs || []).map((b) => b.title + " " + b.body), ...(records || []).map((r) => r.text || "")].join("\n");
   }
 
-  // ---- 使った額の概算（ゲーム工房の #45 と同じ値段。100 万トークンあたりのドル。2026-12-03） ----
-  const PRICES = { "claude-haiku-5-5": [0.10, 0.50], "claude-sonnet-5-5": [2, 10], "claude-opus-5-5": [4, 20], "claude-fable-5-2": [8, 40] };
-  const PRICE_UNKNOWN = [8, 40];
+  // ---- 使った額の概算（返事のトークン数 × 系統ごとの値段） ----
+  const PRICES = M.PRICES;   // 系統ごとの値段（claude_models.js）
   function costOf(model, usage) {
     const u = usage && typeof usage === "object" ? usage : {};
     const n = (x) => (typeof x === "number" && isFinite(x) && x > 0 ? x : 0);
-    let p = PRICES[model] || PRICE_UNKNOWN;
     const inT = n(u.input_tokens), cw = n(u.cache_creation_input_tokens), cr = n(u.cache_read_input_tokens), outT = n(u.output_tokens);
-    if (model === "claude-haiku-5-5" && inT + cw + cr > 100000) p = [0.50, 2.50];
+    const p = M.priceOf(model, inT + cw + cr);
     const st = u.server_tool_use && typeof u.server_tool_use === "object" ? u.server_tool_use : {};
     return ((inT + cw * 1.25 + cr * 0.1) * p[0] + outT * p[1]) / 1e6 + n(st.web_search_requests) * SEARCH_USD;
   }

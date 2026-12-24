@@ -4,6 +4,7 @@
 "use strict";
 (function () {
   const C = window.CL_TRAVEL;
+  const M = window.CL_CLAUDE;   // モデルの系統と版（claude_models.js）
   const $ = (id) => document.getElementById(id);
   const esc = C.esc;
 
@@ -61,7 +62,7 @@
   }
 
   // ---- 状態 ----
-  let settings = { apiKey: "", model: C.DEFAULT_MODEL, webSearch: true, track: true, trackMin: C.TRACK_DEFAULT };
+  let settings = { apiKey: "", model: C.DEFAULT_MODEL, modelV: M.MODEL_V, webSearch: true, track: true, trackMin: C.TRACK_DEFAULT };
   let spend = { usd: 0, calls: 0 };
   let trips = [];          // 全部の旅
   let records = [];        // 全部のメモと写真の記録（中身は小さい。写真の本体は photos）
@@ -178,7 +179,10 @@
 
   // ---- AI に送る ----
   // 返事は文。o.withSources のときは { text, sources }（ウェブで調べたときの出典。#68）
+  /** 送る時に使うモデルの版（系統を選んでいれば、いちばん新しい版）。 */
+  const pickModel = () => M.resolve(settings.model, settings.apiKey);
   async function callAi(o) {
+    const model = o.model || await pickModel();   // 続きを頼む間も同じ版のまま（前の返事の考えは、同じモデルにしか返せない）
     let base = o.messages.slice(), messages = base;
     let text = "", sources = [], done = [];   // done: 止まるまでに返ってきた中身（続きを頼むときに、そのまま付けて返す）
     let cuts = 0, pauses = 0;
@@ -187,7 +191,7 @@
     let resends = 0;   // 画面が隠れた間に通信が切れて、送り直した回数（#95）
     let searches = [];   // ウェブで調べた語（書きながら受け取る間に o.onStream へ渡す。#100）
     for (;;) {
-      const r = C.buildRequest(settings, Object.assign({}, o, { messages, stream: true }));
+      const r = C.buildRequest(Object.assign({}, settings, { model }), Object.assign({}, o, { messages, stream: true }));
       const sr = C.streamReader();
       // ほかのアプリへ切り替えている間に通信が切れたら、戻ってきてから同じ頼みを送り直す（#95。ゲーム工房の #74 を元にした 2026-12-05）
       let hid = document.hidden;
@@ -551,11 +555,12 @@
     if (ui.tab === "plan") renderPlan();
     try {
       const own = t.pack && Array.isArray(t.pack.items) ? t.pack.items.filter((x) => x.need === "own") : [];
-      const text = await callAi({ system: C.PACK_SYSTEM, maxTokens: C.PACK_MAX_TOKENS, cutHint: C.PACK_CUT_HINT,
+      const model = await pickModel();
+      const text = await callAi({ model, system: C.PACK_SYSTEM, maxTokens: C.PACK_MAX_TOKENS, cutHint: C.PACK_CUT_HINT,
         messages: [{ role: "user", content: C.packUserMessage(p, own, C.localDate(Date.now())) }] });
       const r = C.parsePackReply(text);
       // 待つ間に足した・チェックした物も残す（いまの t.pack と合わせる）
-      t.pack = { items: C.mergePack(t.pack && t.pack.items, r.items), say: r.reply, at: Date.now(), sig: C.planSig(p), model: settings.model };
+      t.pack = { items: C.mergePack(t.pack && t.pack.items, r.items), say: r.reply, at: Date.now(), sig: C.planSig(p), model };
       ui.packJob = null;
       // 残せなくても、届いたリストは開いている間は見せる
       await saveTrip(t).catch((err) => { $("sendErr").textContent = "持ち物リストをこの端末に残せませんでした（開いている間だけ覚えています）: " + ((err && err.message) || err); });
@@ -1666,12 +1671,13 @@
       say();
       blogTimer = setInterval(say, 1000);
       const content = C.blogContent({ title: t.title, date: C.dayDate(p, day), dayLabel: p.days[day].label, items: p.days[day].items, plan: p, actual: t.actual, prev, records: recs, fresh, photos });
-      const text = await callAi({ system: C.BLOG_SYSTEM, maxTokens: C.BLOG_MAX_TOKENS, cutHint: C.BLOG_CUT_HINT, messages: [{ role: "user", content }],
+      const model = await pickModel();
+      const text = await callAi({ model, system: C.BLOG_SYSTEM, maxTokens: C.BLOG_MAX_TOKENS, cutHint: C.BLOG_CUT_HINT, messages: [{ role: "user", content }],
         onContinue: (n) => { extra = "（➕ 続き " + n + "/" + C.MAX_CONTINUE + "）"; say(); },
         onResend: (n) => { extra = "（🔁 送り直し " + n + "/" + C.MAX_RESEND + "）"; say(); } });
       clearInterval(blogTimer);   // 下の「作りました」を、時計が上書きしないように先に止める
       const r = C.parseBlogReply(text);
-      const b = { id: C.newId(), tripId: t.id, day, date: C.dayDate(p, day), at: Date.now(), title: r.title, body: r.body, recordIds: recs.map((x) => x.id), model: settings.model };
+      const b = { id: C.newId(), tripId: t.id, day, date: C.dayDate(p, day), at: Date.now(), title: r.title, body: r.body, recordIds: recs.map((x) => x.id), model };
       blogs.push(b);
       await put("blogs", b);
       msg.textContent = "📖 ブログを作りました（下の「旅の記録で読む」で見られます）";
@@ -1917,7 +1923,7 @@
   });
 
   // ---- 最新か確かめる（ゲーム工房と同じ形）----
-  const PAGE_FILES = ["./", "index.html", "core.js", "app.js", "style.css", "manifest.webmanifest", "icon.svg", "icon-maskable.svg"];
+  const PAGE_FILES = ["./", "index.html", "claude_models.js", "core.js", "app.js", "style.css", "manifest.webmanifest", "icon.svg", "icon-maskable.svg"];
   $("checkVer").addEventListener("click", async () => {
     const msg = $("verMsg");
     if (location.protocol === "file:") { msg.textContent = "📁 ファイルから開いているので確かめられません"; return; }
@@ -1996,7 +2002,7 @@
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});   // 写真を勝手に消されにくくする
     touchIcon();
     const s = await get("kv", "settings").catch(() => null);
-    if (s && typeof s === "object") settings = { apiKey: typeof s.apiKey === "string" ? s.apiKey : "", model: C.validModel(s.model) ? s.model : C.DEFAULT_MODEL, webSearch: C.searchOn(s), track: C.trackOn(s), trackMin: C.trackMinutes(s) };
+    if (s && typeof s === "object") settings = { apiKey: typeof s.apiKey === "string" ? s.apiKey : "", model: M.loadModel(s), modelV: M.MODEL_V, webSearch: C.searchOn(s), track: C.trackOn(s), trackMin: C.trackMinutes(s) };
     const sp = await get("kv", "spend").catch(() => null);
     if (sp && typeof sp === "object") spend = { usd: +sp.usd || 0, calls: +sp.calls || 0 };
     trips = (await all("trips").catch(() => [])) || [];
