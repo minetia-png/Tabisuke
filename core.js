@@ -7,10 +7,15 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v26";
+  const APP_VERSION = "crypto_lab_travel-v27";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
+  }
+  /** a が b より古いバージョンか（末尾の v の後ろの数で比べる。数が読めなければ false）。配るサイトは、出した直後に前のファイルを返すことがある（#196） */
+  function isOlder(a, b) {
+    const n = (v) => { const m = /-v(\d+)$/.exec(String(v || "")); return m ? +m[1] : NaN; };
+    return n(a) < n(b);
   }
   function shortVersion(v) { return String(v || "").replace(/^crypto_lab_travel-/, ""); }
 
@@ -1471,7 +1476,7 @@
     costItemsText, parseCostItemsText, costDayLabel, costSummary, diffYen, sumYen, costMarkdown,
     PACK_MAX_TOKENS, PACK_MAX, PACK_CATS, PACK_NEEDS, PACK_SYSTEM, PACK_CUT_HINT, packCat, packKey, packUserMessage, normPackItems, parsePackReply, mergePack, packAddItem, packStats, packGroups, packMarkdown, planSig,
     PICK_MAX, pickKey, pickable, resolvePicks, togglePick, pickMessage,
-    APP_VERSION, parseSwVersion, shortVersion, SWIPE_MIN, swipeStep, stepId, waitText, clip, waitPct,
+    APP_VERSION, parseSwVersion, shortVersion, isOlder, SWIPE_MIN, swipeStep, stepId, waitText, clip, waitPct,
     MAX_RESEND, shouldResend, LOST_MESSAGE, chatGroups, currentChat,
     ENDPOINT, PLAN_MAX_TOKENS, BLOG_MAX_TOKENS, MAX_MESSAGE, DEFAULT_MODEL, MODELS, validModel, validKey, buildRequest, streamReader, planProgress, readReply, readJsonBlock,
     MAX_CONTINUE, CONTINUE_PROMPT, CUT_MESSAGE, PLAN_CUT_HINT, BLOG_CUT_HINT, continueMessages, joinContinuation,
