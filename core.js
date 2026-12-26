@@ -10,7 +10,7 @@
   const M = typeof module !== "undefined" && module.exports ? require("./claude_models.js") : root.CL_CLAUDE;
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_travel-v29";
+  const APP_VERSION = "crypto_lab_travel-v30";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -579,10 +579,22 @@
   /** 項目の鍵（予定を直しても同じ項目なら同じになるよう、時刻と名前から作る）。メモ・写真・実際の時刻をこれで紐づける。 */
   function itemKey(it) { return (it.time || "--:--") + "|" + it.title; }
 
-  /** 予定と実際の時刻を比べる。actual は { 鍵: {at, lat, lng} }。diff は分（遅れが +）。 */
-  function compare(items, actual, date) {
+  /** 「着いた」の鍵。何日目かも入れる（毎日同じ時刻・同じ名前の「朝食」などで、1 日目の「着いた」がほかの日にも出ていた。#201）。 */
+  function arriveKey(day, it) { return "d" + day + "|" + itemKey(it); }
+  /** その日の項目の「着いた」の記録。無ければ、日を入れていない前の鍵の記録を、その日に押した物のときだけ使う（真夜中を過ぎた分は朝 6 時まで前の日）。 */
+  function arrivedOf(actual, it, day, date) {
+    if (!actual) return null;
+    const old = actual[itemKey(it)] || null;
+    if (day === undefined || day === null) return old;
+    const now = actual[arriveKey(day, it)];
+    if (now) return now;
+    return old && (!date || localDate(old.at) === date || localDate(old.at - 6 * 3600000) === date) ? old : null;
+  }
+
+  /** 予定と実際の時刻を比べる。actual は { 鍵: {at, lat, lng} }、day は何日目か（0 から）。diff は分（遅れが +）。 */
+  function compare(items, actual, date, day) {
     return items.map((it) => {
-      const a = actual && actual[itemKey(it)];
+      const a = arrivedOf(actual, it, day, date);
       let diff = null;
       if (a && it.time && date) {
         const plan = Date.parse(date + "T" + it.time + ":00");
@@ -709,7 +721,7 @@
     lines.push("## 日: " + (o.date || "（日付なし）") + "　" + (o.dayLabel || ""));
     lines.push("## その日の予定");
     for (const it of o.items || []) {
-      const a = o.actual && o.actual[itemKey(it)];
+      const a = arrivedOf(o.actual, it, o.day, o.date);
       lines.push("- " + (it.time || "--:--") + " " + kindLabel(it.kind, o.plan) + " " + it.title + (it.place ? "（" + it.place + "）" : "") + (a ? "　実際: " + localTime(a.at) : ""));
     }
     if (o.prev) lines.push("## 前のブログ\n題: " + o.prev.title + "\n" + o.prev.body);
@@ -882,14 +894,14 @@
   // ---- 比較の表（#98）----
   // 予定の札（交通・宿・ごはん・おやつ・お風呂・イベント・スポット・予定で足したジャンル）で「⚖️ 比べる」を押すと、そのジャンルの項目を
   // 1 つの列ずつ横に並べた表にする。行は 日時・場所・営業時間・値段・候補・ひとこと。値段は円の金額を読めたものだけで比べる。
-  /** 値段の文から、最初の円の金額（数）。「1,200 円」「¥3,000」「1.5 万円」「2 千円〜」「無料」。読めなければ null。 */
+  /** 値段の文から、最初の円の金額（数）。「1,200 円」「¥3,000」「1.5 万円」「2 千円〜」「1 万 5,000 円」「無料」。読めなければ null。 */
   function priceYen(s) {
     const t = String(s == null ? "" : s).replace(/[０-９．，]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/\s+/g, "");
     if (!t) return null;
-    const m = /[¥￥]([\d,]+(?:\.\d+)?)|([\d,]+(?:\.\d+)?)(万|千)?円/.exec(t);
-    if (m) {
-      const n = parseFloat((m[1] || m[2]).replace(/,/g, ""));
-      if (isFinite(n)) return Math.round(n * (m[3] === "万" ? 10000 : m[3] === "千" ? 1000 : 1));
+    // 「1万5,000円」「1万5千円」「¥1.5万」は、万・千・残りを足して 1 つの金額として読む（前は 5,000 円・5,000 円・2 円になった。#201）
+    const num = (x) => (x ? parseFloat(x.replace(/,/g, "")) : 0);
+    for (const m of t.matchAll(/([¥￥])?(?:(\d[\d,]*(?:\.\d+)?)万)?(?:(\d[\d,]*(?:\.\d+)?)千)?(\d[\d,]*(?:\.\d+)?)?(円)?/g)) {
+      if ((m[1] || m[5]) && (m[2] || m[3] || m[4])) return Math.round(num(m[2]) * 10000 + num(m[3]) * 1000 + num(m[4]));
     }
     return /無料|タダ|0円/.test(t) ? 0 : null;
   }
@@ -1486,7 +1498,7 @@
     SEARCH_MAX_USES, SEARCH_USD, WEB_SEARCH_TOOL, searchOn, safeUrl, readSources,
     TRACK_INTERVALS, TRACK_DEFAULT, TRACK_MAX, trackOn, trackMinutes, trackDue, addTrack, trackOfDay, trackTrip,
     KINDS, GENRES, RESERVED_IDS, normGenres, planKinds, planGenres, kindLabel, kindIcon, PLACEHOLDERS, PLAN_SYSTEM, PLAN_SEARCH_NOTE, PLAN_NOSEARCH_NOTE, planSystem, normPlan, compactJson, numberDays, mergePlanPatch, planUserMessage, parsePlanReply,
-    dayDate, hasDates, addDays, localDate, localTime, pickDay, toMin, nowIndex, itemKey, compare, diffLabel,
+    dayDate, hasDates, addDays, localDate, localTime, pickDay, toMin, nowIndex, itemKey, arriveKey, arrivedOf, compare, diffLabel,
     project, mapUrl, routeUrl, readExif,
     BLOG_SYSTEM, newRecords, blogContent, parseBlogReply, esc, blogHtml, exportHtml, mdLine, planMarkdown, planFileName, priceYen, compareCols, yenText,
     MODES, modeLabel, normOption, optMinutes, durText, optParts, genreMarkdown, itemYen, CMP_SORTS, optionCols, optionRows, planSummary, sumText, compareMarkdown,

@@ -134,7 +134,7 @@
   // ブラウザは閉じている間・ほかのアプリの裏では位置を取れないので、戻ってきたときにすぐ 1 回取る。
   // 置き場は kv の "track:<旅の id>"（[{at, lat, lng}]）。この端末にだけ置き、AI にも書き出しにも入れない。
   let tracks = {};
-  let trackBusy = false, trackTried = 0, trackNote = "";
+  let trackBusy = false, trackTried = 0, trackNote = "", trackGen = 0;   // trackGen: 足あとを全部消すたびに 1 増える
   async function trackTick() {
     if (trackBusy || !C.trackOn(settings) || document.visibilityState !== "visible") return;
     const now = Date.now();
@@ -146,10 +146,12 @@
     if (!C.trackDue(last, now, min) || !C.trackDue(trackTried, now, min)) return;
     trackBusy = true;
     trackTried = now;
+    const gen = trackGen;
     try {
       const pos = await getPos();
+      if (gen !== trackGen || !C.trackOn(settings)) return;   // 待つ間に全部消した・切った（前は消した足あとが戻った。#201）
       if (!pos) { trackNote = "⚠️ " + C.localTime(now) + " は位置を取れませんでした（端末かブラウザの位置情報の許可を確かめてください）"; return; }
-      tracks[t.id] = C.addTrack(list, { at: Date.now(), lat: pos.lat, lng: pos.lng }, C.TRACK_MAX);
+      tracks[t.id] = C.addTrack(tracks[t.id] || [], { at: Date.now(), lat: pos.lat, lng: pos.lng }, C.TRACK_MAX);
       trackNote = "";
       await put("kv", tracks[t.id], "track:" + t.id);
       if (ui.tab === "today" && t.id === tripId && plan() && genre() === "map") renderCard();
@@ -1229,7 +1231,7 @@
   }
   // 頼めなかった文を下の欄に戻す（予定を開いていて、欄が空のときだけ。「今日」のメモの欄には入れない）
   function restorePend() {
-    if (!pend || pend.state !== "fail" || pend.restored || ui.tab !== "plan" || $("msg").value.trim()) return;
+    if (!pend || pend.state !== "fail" || pend.restored || pend.tripId !== tripId || ui.tab !== "plan" || $("msg").value.trim()) return;
     $("msg").value = pend.text;
     $("msg").dispatchEvent(new Event("input"));
     pend.restored = true;
@@ -1284,7 +1286,8 @@
   function pickToday() {
     const p = plan();
     if (!p) return;
-    if (ui.dayTrip !== tripId) { ui.dayTrip = tripId; ui.day = C.pickDay(p, C.localDate(Date.now())); ui.genre = 0; resetIdx(); }
+    const now = C.localDate(Date.now());   // 開いたまま日付が変わったら、その日を選び直す（前は前の日のままで、「着いた」やメモが前の日に付いた。#201）
+    if (ui.dayTrip !== tripId || ui.dayAt !== now) { ui.dayTrip = tripId; ui.dayAt = now; ui.day = C.pickDay(p, now); ui.genre = 0; resetIdx(); }
     if (ui.day >= p.days.length) ui.day = 0;
   }
   // めくるジャンルは予定ごと（予定で追加したジャンルが入る。#69）。予定を直して数が減ったら「いま」へ
@@ -1373,12 +1376,12 @@
     if (g === "map") {
       const items = p.days[ui.day].items;
       const act = [
-        ...items.map((it) => t.actual[C.itemKey(it)]).filter((a) => a && a.lat !== null && a.lat !== undefined),
+        ...items.map((it) => C.arrivedOf(t.actual, it, ui.day, date)).filter((a) => a && a.lat !== null && a.lat !== undefined),
         ...recs.filter((r) => r.lat !== null && r.lat !== undefined)
       ].sort((a, b) => a.at - b.at);
       h = '<div class="cardHead">🗺️ マップ <small>予定と実際の位置</small></div>' + mapSvg(items, act, 340, 260, C.trackOfDay(tracks[t.id], date)) + routeLink(items);
     } else if (g === "compare") {
-      const rows = C.compare(p.days[ui.day].items, t.actual, date);
+      const rows = C.compare(p.days[ui.day].items, t.actual, date, ui.day);
       h = '<div class="cardHead">⚖️ 予定と実際 <small>「✅ 着いた」で記録した時刻</small></div><table class="cmp"><tr><th>予定</th><th>実際</th><th></th><th>ずれ</th></tr>' +
         rows.map((r) => "<tr><td>" + esc(r.item.time || "--:--") + "</td><td>" + (r.actual ? esc(C.localTime(r.actual.at)) : "—") + "</td><td>" + esc(C.kindIcon(r.item.kind, p)) + " " + esc(r.item.title) +
           '</td><td class="' + (r.diff > 15 ? "late" : r.diff !== null && r.diff < -15 ? "early" : "") + '">' + esc(C.diffLabel(r.diff)) + "</td></tr>").join("") + "</table>";
@@ -1403,8 +1406,8 @@
         if (ui.idx >= items.length) ui.idx = items.length - 1;
         const it = items[ui.idx];
         const all = p.days[ui.day].items, k = all.indexOf(it);
-        const a = t.actual[C.itemKey(it)];
-        const diff = a ? C.compare([it], t.actual, date)[0].diff : null;
+        const a = C.arrivedOf(t.actual, it, ui.day, date);
+        const diff = a ? C.compare([it], t.actual, date, ui.day)[0].diff : null;
         h = '<div class="cardHead">' + genreHead() + " <small>" + (ui.idx + 1) + " / " + items.length + "</small></div>" +
           '<div class="bigTime">' + esc(it.time || "--:--") + (it.end ? "<small> 〜 " + esc(it.end) + "</small>" : "") + "</div>" +
           '<div class="bigTitle">' + esc(C.kindIcon(it.kind, p)) + " " + esc(it.title) + "</div>" +
@@ -1461,12 +1464,15 @@
     if (act.dataset.act === "openLog") { ui.logTrip = tripId; show("log"); return; }
     const t = trip(), it = dayItems()[ui.idx];
     if (!t || !it) return;
-    if (act.dataset.act === "unarrive") delete t.actual[C.itemKey(it)];
-    else {
+    const day = ui.day;   // 位置を待つ間にほかの日へめくっても、押した日に付ける
+    if (act.dataset.act === "unarrive") {
+      if (t.actual[C.arriveKey(day, it)]) delete t.actual[C.arriveKey(day, it)];
+      else delete t.actual[C.itemKey(it)];   // 日を入れる前（v29 まで）の記録
+    } else {
       act.disabled = true;
       const at = Date.now();   // 押した時刻（位置を待つ間に進めない）
       const pos = await getPos();
-      t.actual[C.itemKey(it)] = { at, lat: pos ? pos.lat : null, lng: pos ? pos.lng : null };
+      t.actual[C.arriveKey(day, it)] = { at, lat: pos ? pos.lat : null, lng: pos ? pos.lng : null };
     }
     await saveTrip(t);
     renderCard();
@@ -1670,7 +1676,7 @@
       const say = () => { msg.textContent = "📝 AI がブログを書いています… " + C.waitText(Date.now() - at) + extra; };
       say();
       blogTimer = setInterval(say, 1000);
-      const content = C.blogContent({ title: t.title, date: C.dayDate(p, day), dayLabel: p.days[day].label, items: p.days[day].items, plan: p, actual: t.actual, prev, records: recs, fresh, photos });
+      const content = C.blogContent({ title: t.title, day, date: C.dayDate(p, day), dayLabel: p.days[day].label, items: p.days[day].items, plan: p, actual: t.actual, prev, records: recs, fresh, photos });
       const model = await pickModel();
       const text = await callAi({ model, system: C.BLOG_SYSTEM, maxTokens: C.BLOG_MAX_TOKENS, cutHint: C.BLOG_CUT_HINT, messages: [{ role: "user", content }],
         onContinue: (n) => { extra = "（➕ 続き " + n + "/" + C.MAX_CONTINUE + "）"; say(); },
@@ -1804,6 +1810,7 @@
     for (const b of blogs.filter((x) => x.tripId === t.id)) for (const m of b.body.matchAll(/\[\[photo:([A-Za-z0-9_-]+)\]\]/g)) ids.add(m[1]);
     const urls = {};
     for (const id of ids) urls[id] = await photoUrl(id);
+    if (ui.logTrip !== t.id) return;   // 写真を待つ間に、ほかの旅を開いた・一覧へ戻った（#201）
     const photo = (id) => (urls[id] ? '<img src="' + urls[id] + '" alt="" loading="lazy">' : "");
     $("logBlogs").innerHTML = list.length ? list.map((b) => {
       const older = blogs.filter((x) => x.tripId === t.id && x.day === b.day && x.id !== b.id).sort((x, y) => y.at - x.at);
@@ -1842,8 +1849,10 @@
   });
   $("trackClear").addEventListener("click", async () => {
     if (!confirm("自動で記録した足あとを、この端末から全部消します。よいですか？（メモ・写真・「着いた」の位置は消しません）")) return;
-    for (const id of Object.keys(tracks)) await del("kv", "track:" + id).catch(() => {});
+    const ids = Object.keys(tracks);
+    trackGen++;
     tracks = {};
+    for (const id of ids) await del("kv", "track:" + id).catch(() => {});
     renderTrack();
   });
   async function saveSettings() { await put("kv", settings, "settings"); }
@@ -2019,7 +2028,11 @@
     const p = plan();
     show(p && p.days.some((d, i) => C.dayDate(p, i) === C.localDate(Date.now())) ? "today" : "plan");
     // 位置の自動の記録（#79）: 開いたとき・画面へ戻ったときにすぐ 1 回、あとは 30 秒ごとに「時間が来たか」を見る
-    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") trackTick(); });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible") return;
+      if (ui.tab === "today" && plan() && ui.dayAt !== C.localDate(Date.now())) { pickToday(); renderToday(); }   // 日付が変わっていた（#201）
+      trackTick();
+    });
     setInterval(trackTick, 30000);
     trackTick();
   }
